@@ -21,6 +21,9 @@ func FuzzValidateJSON(f *testing.F) {
 		if err == nil && (result == nil || result.Valid() != (result.ErrorMask() == ErrorNone)) {
 			t.Fatalf("inconsistent validation result: %v", result)
 		}
+		if result != nil && result.NumErrors(ErrorAll) > limits.MaxErrors {
+			t.Fatalf("recorded %d errors, limit %d", result.NumErrors(ErrorAll), limits.MaxErrors)
+		}
 	})
 }
 
@@ -61,7 +64,7 @@ func FuzzFormats(f *testing.F) {
 			return
 		}
 		for _, draft := range []Draft{Draft3, Draft4, Draft6, Draft7, Draft201909} {
-			_, _, _ = v.checkFormat(format, input, dialect{Draft: draft})
+			_, _, _ = (&evaluation{v: v, work: 1 << 20}).checkFormat(format, input, dialect{Draft: draft})
 		}
 	})
 }
@@ -74,7 +77,7 @@ func FuzzEcmaPattern(f *testing.F) {
 		if len(input) > 8192 {
 			return
 		}
-		if re, err := v.pattern(pattern); err == nil {
+		if re, err := v.patternWithin(pattern, compiledPatternBudget); err == nil {
 			_ = re.MatchString(strings.ToValidUTF8(input, ""))
 		}
 	})

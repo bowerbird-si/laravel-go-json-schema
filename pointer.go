@@ -11,9 +11,8 @@ import (
 
 // JSONPointer represents an RFC 6901 pointer and optional URI. PHP equivalent: JsonSchema\Entity\JsonPointer.
 type JSONPointer struct {
-	filename    string
-	paths       []string
-	fromDefault bool
+	filename string
+	paths    []string
 }
 
 // ParseJSONPointer parses a plain pointer such as "/a~1b" or a URI fragment such as "#/a%20b". PHP equivalent: JsonSchema\Entity\JsonPointer::__construct.

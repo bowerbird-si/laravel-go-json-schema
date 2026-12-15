@@ -161,7 +161,7 @@ func (c Config) checkDuplicate(uri string, schema any, raw []byte) error {
 	if err != nil {
 		return fmt.Errorf("%w: schema %q: %w", jsonschema.ErrInvalidConfig, uri, err)
 	}
-	right, err := decodeBytes(raw, c.Limits.MaxSchemaBytes)
+	right, err := jsonschema.DecodeJSONWithLimits(raw, c.Limits.MaxSchemaBytes, c.Limits.MaxDepth)
 	if err != nil {
 		return fmt.Errorf("%w: schema %q: %w", jsonschema.ErrInvalidConfig, uri, err)
 	}

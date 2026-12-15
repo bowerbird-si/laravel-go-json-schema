@@ -27,7 +27,7 @@ func (e *evaluation) merge(dst *evaluated, src evaluated) {
 	maps.Copy(*dst, src)
 }
 
-func (e *evaluation) eval(value *any, n *schemaNode, path JSONPointer, depth int) evaluated {
+func (e *evaluation) eval(value *any, n *schemaNode, path *instancePath, depth int) evaluated {
 	if !e.spend(1) {
 		return nil
 	}
@@ -46,7 +46,7 @@ func (e *evaluation) eval(value *any, n *schemaNode, path JSONPointer, depth int
 		e.fatal = ErrMaxDepthExceeded
 		return nil
 	}
-	location := visit{n, path.Pointer(), path.filename}
+	location := visit{n, path}
 	if e.active[location] {
 		e.fatal = ErrCyclicRef
 		return nil
@@ -70,12 +70,12 @@ func (e *evaluation) eval(value *any, n *schemaNode, path JSONPointer, depth int
 		if target == nil {
 			return nil
 		}
-		mark := e.mark()
+		before := e.failures
 		covered := e.eval(value, target, path, depth+1)
 		if n.policy.Draft != Draft201909 {
 			return covered
 		}
-		if e.failures == mark.failures {
+		if e.failures == before {
 			annotations = covered
 		}
 	}
@@ -153,22 +153,29 @@ func (e *evaluation) reference(raw any, n *schemaNode) *schemaNode {
 	}
 	target, err := e.resolution.resolve(ref, n.base, n.policy)
 	if err != nil {
-		e.fatal = err
+		e.fatal = schemaInputError(err)
 		return nil
+	}
+	for resource := target.resource; resource != nil && e.fatal == nil; resource = resource.doc.enclosingResource {
+		e.validateResource(resource)
 	}
 	return target
 }
 
-func (e *evaluation) try(value any, n *schemaNode, path JSONPointer, depth int) (evaluated, any, bool) {
+func (e *evaluation) try(value any, n *schemaNode, path *instancePath, depth int) (evaluated, any, bool) {
 	if e.mode&mutationModes != 0 {
 		value = e.copy(value)
 	}
-	mark := e.mark()
+	before := e.failures
+	e.speculative++
 	annotations := e.eval(&value, n, path, depth)
-	return annotations, value, e.restore(mark)
+	e.speculative--
+	ok := before == e.failures && e.fatal == nil
+	e.failures = before
+	return annotations, value, ok
 }
 
-func (e *evaluation) logical(value *any, n *schemaNode, path JSONPointer, depth int, annotations *evaluated) {
+func (e *evaluation) logical(value *any, n *schemaNode, path *instancePath, depth int, annotations *evaluated) {
 	schema, policy := n.object(), n.policy
 	if policy.Draft != Draft3 || policy.legacy {
 		for _, key := range []string{"allOf", "anyOf", "oneOf"} {
@@ -182,7 +189,7 @@ func (e *evaluation) logical(value *any, n *schemaNode, path JSONPointer, depth 
 				return
 			}
 			if key == "allOf" {
-				mark := e.mark()
+				before := e.failures
 				for i := range children {
 					before := e.failures
 					covered := e.eval(value, n.child(key, strconv.Itoa(i)), path, depth+1)
@@ -193,7 +200,7 @@ func (e *evaluation) logical(value *any, n *schemaNode, path JSONPointer, depth 
 						return
 					}
 				}
-				if e.failures != mark.failures {
+				if e.failures != before {
 					e.fail(path, ConstraintAllOf)
 				}
 				continue

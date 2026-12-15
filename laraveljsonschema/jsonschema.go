@@ -72,7 +72,7 @@ func newService(cfg Config) (*service, error) {
 	}
 	for _, uri := range slices.Sorted(maps.Keys(cfg.SchemaJSON)) {
 		raw := cfg.SchemaJSON[uri]
-		schema, err := decodeBytes(raw, cfg.Limits.MaxSchemaBytes)
+		schema, err := jsonschema.DecodeJSONWithLimits(raw, cfg.Limits.MaxSchemaBytes, cfg.Limits.MaxDepth)
 		if err != nil {
 			return nil, fmt.Errorf("%w: schema %q: %w", jsonschema.ErrInvalidConfig, uri, err)
 		}
@@ -98,6 +98,19 @@ func newService(cfg Config) (*service, error) {
 	// references, calling custom formats, or applying the configured mode.
 	if _, err := validator.Validate(nil, true, jsonschema.CheckModeNone); err != nil {
 		return nil, err
+	}
+	if cfg.ValidateSchema {
+		for _, uri := range slices.Sorted(maps.Keys(schemas)) {
+			result, err := validator.ValidateSchema(schemas[uri])
+			if err != nil {
+				return nil, fmt.Errorf("%w: schema %q: %w", jsonschema.ErrInvalidConfig, uri, err)
+			}
+			if !result.Valid() {
+				first := result.Errors()[0]
+				return nil, fmt.Errorf("%w: schema %q: %w at %q: %s", jsonschema.ErrInvalidConfig, uri,
+					jsonschema.ErrInvalidSchema, first.Pointer, first.Message)
+			}
+		}
 	}
 	return &service{validator: validator, config: cfg}, nil
 }
@@ -186,11 +199,4 @@ func ValidateByRef(ctx context.Context, value any, uri string, modes ...jsonsche
 // PHP equivalent: JsonSchema\Validator::coerce.
 func Coerce(ctx context.Context, value any, schema any) (any, *jsonschema.Result, error) {
 	return From(ctx).Coerce(value, schema)
-}
-
-func decodeBytes(raw []byte, limit int) (any, error) {
-	if len(raw) > limit {
-		return nil, jsonschema.ErrInputTooLarge
-	}
-	return jsonschema.DecodeJSON(raw)
 }

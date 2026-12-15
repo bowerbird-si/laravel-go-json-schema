@@ -63,6 +63,15 @@ func (e *evaluation) numberValue(value any) (*big.Rat, bool) {
 	return rational(text)
 }
 
+func (e *evaluation) schemaNumber(value any) (*big.Rat, bool) {
+	if e.fatal != nil {
+		return nil, false
+	}
+	n, ok := e.numberValue(value)
+	e.fatal = schemaInputError(e.fatal)
+	return n, ok
+}
+
 func legacyInteger(value any) bool {
 	switch n := value.(type) {
 	case json.Number:

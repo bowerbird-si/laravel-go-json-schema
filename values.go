@@ -30,7 +30,10 @@ func DecodeJSON(raw []byte) (any, error) {
 	return value, nil
 }
 
-func decodeLimited(raw []byte, max, maxDepth int) (any, error) {
+// DecodeJSONWithLimits checks byte length and nesting before decoding a single JSON
+// value. PHP equivalent: json_decode with a depth limit, plus an input size limit.
+// For example, DecodeJSONWithLimits(raw, 4096, 32) bounds an encoded form field.
+func DecodeJSONWithLimits(raw []byte, max, maxDepth int) (any, error) {
 	if len(raw) > max {
 		return nil, ErrInputTooLarge
 	}
@@ -47,13 +50,13 @@ func decodeLimited(raw []byte, max, maxDepth int) (any, error) {
 			}
 			continue
 		}
+		if depth > maxDepth && c != ']' && c != '}' && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			return nil, ErrMaxDepthExceeded
+		}
 		switch c {
 		case '"':
 			quoted = true
 		case '[', '{':
-			if depth > maxDepth {
-				return nil, ErrMaxDepthExceeded
-			}
 			depth++
 		case ']', '}':
 			depth--
@@ -67,14 +70,14 @@ func decodeLimited(raw []byte, max, maxDepth int) (any, error) {
 
 func copyJSONValue(value any, maxDepth, maxBytes int) (any, error) {
 	budget := maxBytes
-	return copyValue(reflect.ValueOf(value), 0, maxDepth, &budget)
+	return copyValue(reflect.ValueOf(value), 0, maxDepth, 1, &budget)
 }
 
-func copyValue(value reflect.Value, depth, maxDepth int, budget *int) (any, error) {
+func copyValue(value reflect.Value, depth, maxDepth, nodeCost int, budget *int) (any, error) {
 	if depth > maxDepth {
 		return nil, ErrMaxDepthExceeded
 	}
-	*budget--
+	*budget -= nodeCost
 	if *budget < 0 {
 		return nil, ErrInputTooLarge
 	}
@@ -112,7 +115,7 @@ func copyValue(value reflect.Value, depth, maxDepth int, budget *int) (any, erro
 		if value.Type().Key().Kind() != reflect.String {
 			return nil, ErrInvalidJSON
 		}
-		if value.Len() > *budget {
+		if value.Len() > *budget/nodeCost {
 			return nil, ErrInputTooLarge
 		}
 		object := make(map[string]any, value.Len())
@@ -125,7 +128,7 @@ func copyValue(value reflect.Value, depth, maxDepth int, budget *int) (any, erro
 				return nil, ErrInvalidJSON
 			}
 			*budget -= len(key)
-			child, err := copyValue(entry.Value(), depth+1, maxDepth, budget)
+			child, err := copyValue(entry.Value(), depth+1, maxDepth, nodeCost, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -136,12 +139,12 @@ func copyValue(value reflect.Value, depth, maxDepth int, budget *int) (any, erro
 		if value.Kind() == reflect.Slice && value.IsNil() {
 			return nil, nil
 		}
-		if value.Len() > *budget {
+		if value.Len() > *budget/nodeCost {
 			return nil, ErrInputTooLarge
 		}
 		array := make([]any, value.Len())
 		for i := range array {
-			child, err := copyValue(value.Index(i), depth+1, maxDepth, budget)
+			child, err := copyValue(value.Index(i), depth+1, maxDepth, nodeCost, budget)
 			if err != nil {
 				return nil, err
 			}

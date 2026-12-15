@@ -34,7 +34,44 @@ func (e *evaluation) matchPattern(pattern *compiledPattern, value string) bool {
 	return e.spend(len(value)*weight) && pattern.MatchString(value)
 }
 
-func (v *Validator) pattern(pattern string) (*compiledPattern, error) {
+const compiledPatternBudget = 131072
+
+type evaluationPatterns struct {
+	entries map[string]*compiledPattern
+	cost    int
+}
+
+func (e *evaluation) pattern(pattern string, schema bool) (*compiledPattern, error) {
+	if len(pattern) > e.v.limits.MaxPatternLength {
+		return nil, ErrPatternTooLong
+	}
+	if !e.spend(len(pattern) + 1) {
+		return nil, e.fatal
+	}
+	cache := &e.documentPatterns
+	if schema {
+		cache = &e.schemaPatterns
+	}
+	if re := cache.entries[pattern]; re != nil {
+		return re, nil
+	}
+	if len(cache.entries) >= e.v.limits.MaxRegexCacheEntries {
+		return nil, ErrInputTooLarge
+	}
+	re, err := e.v.patternWithin(pattern, min(compiledPatternBudget-cache.cost, e.work))
+	if err != nil {
+		return nil, err
+	}
+	e.spend(re.cost)
+	if cache.entries == nil {
+		cache.entries = make(map[string]*compiledPattern)
+	}
+	cache.entries[pattern] = re
+	cache.cost += re.cost
+	return re, nil
+}
+
+func (v *Validator) patternWithin(pattern string, budget int) (*compiledPattern, error) {
 	if len(pattern) > v.limits.MaxPatternLength {
 		return nil, ErrPatternTooLong
 	}
@@ -42,8 +79,15 @@ func (v *Validator) pattern(pattern string) (*compiledPattern, error) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if entry := cache.entries[pattern]; entry != nil {
+		re := entry.Value.(cachedPattern).re
+		if re.cost > budget {
+			return nil, ErrInputTooLarge
+		}
 		cache.order.MoveToFront(entry)
-		return entry.Value.(cachedPattern).re, nil
+		return re, nil
+	}
+	if budget <= 0 {
+		return nil, ErrInputTooLarge
 	}
 	converted, err := ecmaPattern(pattern)
 	if err != nil {
@@ -58,6 +102,10 @@ func (v *Validator) pattern(pattern string) (*compiledPattern, error) {
 	if remaining < 0 {
 		return nil, ErrInvalidPattern
 	}
+	cost := maxCost - remaining
+	if cost > budget {
+		return nil, ErrInputTooLarge
+	}
 	re, err := regexp.Compile(converted)
 	if err != nil {
 		return nil, ErrInvalidPattern
@@ -65,9 +113,8 @@ func (v *Validator) pattern(pattern string) (*compiledPattern, error) {
 	if cache.entries == nil {
 		cache.entries = make(map[string]*list.Element)
 	}
-	compiled := &compiledPattern{Regexp: re, cost: maxCost - remaining}
-	const cacheBudget = 131072
-	for len(cache.entries) >= v.limits.MaxRegexCacheEntries || cache.cost+compiled.cost > cacheBudget {
+	compiled := &compiledPattern{Regexp: re, cost: cost}
+	for len(cache.entries) >= v.limits.MaxRegexCacheEntries || cache.cost+compiled.cost > compiledPatternBudget {
 		last := cache.order.Back()
 		evicted := last.Value.(cachedPattern)
 		delete(cache.entries, evicted.key)
@@ -247,21 +294,15 @@ func (e *evaluation) checkPatterns(doc *schemaDocument) {
 				e.fatal = ErrInvalidSchema
 				return
 			}
-			if !e.spend(len(pattern) + 1) {
-				return
-			}
-			if _, err := e.v.pattern(pattern); err != nil {
-				e.fatal = err
+			if _, err := e.pattern(pattern, true); err != nil {
+				e.fatal = schemaInputError(err)
 				return
 			}
 		}
 		if patterns, ok := schema["patternProperties"].(map[string]any); ok {
 			for _, pattern := range sortedKeys(patterns) {
-				if !e.spend(len(pattern) + 1) {
-					return
-				}
-				if _, err := e.v.pattern(pattern); err != nil {
-					e.fatal = err
+				if _, err := e.pattern(pattern, true); err != nil {
+					e.fatal = schemaInputError(err)
 					return
 				}
 			}

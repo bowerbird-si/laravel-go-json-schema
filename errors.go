@@ -78,6 +78,14 @@ var (
 	ErrUnsupportedDraft = errors.New("unsupported schema dialect")
 )
 
+// schemaInputError preserves the specific failure while identifying its source.
+func schemaInputError(err error) error {
+	if err == nil || errors.Is(err, ErrInvalidSchema) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrInvalidSchema, err)
+}
+
 // ConstraintDetail describes the failed assertion. PHP equivalent: the constraint entry from JsonSchema\Validator::getErrors.
 type ConstraintDetail struct {
 	// Name is the assertion identifier, such as "required".

@@ -11,7 +11,8 @@ import (
 	"sync"
 )
 
-// Retriever retrieves an explicitly authorized schema. PHP equivalent: JsonSchema\UriRetrieverInterface.
+// Retriever retrieves an explicitly authorized schema. Implementations must be
+// safe for concurrent calls. PHP equivalent: JsonSchema\UriRetrieverInterface.
 type Retriever interface {
 	// Retrieve returns the raw schema bytes for the given URI.
 	Retrieve(uri string) ([]byte, error)
@@ -103,14 +104,18 @@ func (s *SchemaStorage) add(id string, schema any, policy dialect) (*schemaNode,
 	base = strings.TrimSuffix(base, "#")
 	schema, err = copyJSONValue(schema, s.limits.MaxDepth, s.limits.MaxSchemaBytes)
 	if err != nil {
-		return nil, err
+		return nil, schemaInputError(err)
 	}
 	doc := newSchemaDocument(s.limits.MaxSchemaBytes)
-	root, err := doc.scan(schema, base, "", policy)
+	root, err := doc.scan(schema, base, "", policy, nil)
 	if err != nil {
-		return nil, err
+		return nil, schemaInputError(err)
 	}
-	doc.index[base] = root
+	if base == anonymousURI {
+		doc.index[base] = root
+	} else if err := doc.register(base, root); err != nil {
+		return nil, schemaInputError(err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.index == nil {
@@ -133,9 +138,9 @@ func (s *SchemaStorage) AddSchemaJSON(id string, raw []byte) error {
 	if s.configErr != nil {
 		return s.configErr
 	}
-	schema, err := decodeLimited(raw, s.limits.MaxSchemaBytes, s.limits.MaxDepth)
+	schema, err := DecodeJSONWithLimits(raw, s.limits.MaxSchemaBytes, s.limits.MaxDepth)
 	if err != nil {
-		return err
+		return schemaInputError(err)
 	}
 	return s.AddSchema(id, schema)
 }
@@ -192,21 +197,25 @@ type dialect struct {
 }
 
 type schemaDocument struct {
-	retrieval string
-	remaining int
-	nodes     map[string]*schemaNode
-	index     map[string]*schemaNode
+	retrieval         string
+	remaining         int
+	identifierBytes   int
+	nodes             map[string]*schemaNode
+	index             map[string]*schemaNode
+	enclosingResource *schemaNode
 }
 
 func newSchemaDocument(maxBytes int) *schemaDocument {
 	return &schemaDocument{
 		nodes: make(map[string]*schemaNode), index: make(map[string]*schemaNode),
-		remaining: min(maxBytes, int(^uint(0)>>1)/8) * 8,
+		remaining:       min(maxBytes, int(^uint(0)>>1)/8) * 8,
+		identifierBytes: maxBytes,
 	}
 }
 
 type schemaNode struct {
 	doc        *schemaDocument
+	resource   *schemaNode
 	base, path string
 	raw        any
 	policy     dialect
@@ -237,12 +246,27 @@ func sortedKeys[V any](object map[string]V) []string {
 	return keys
 }
 
-func (d *schemaDocument) scan(raw any, base, path string, policy dialect) (*schemaNode, error) {
+func (d *schemaDocument) register(uri string, node *schemaNode) error {
+	if previous := d.index[uri]; previous == node {
+		return nil
+	}
+	if len(uri) > d.identifierBytes {
+		return ErrInputTooLarge
+	}
+	d.identifierBytes -= len(uri)
+	d.index[uri] = node
+	return nil
+}
+
+func (d *schemaDocument) scan(raw any, base, path string, policy dialect, resource *schemaNode) (*schemaNode, error) {
 	if len(path) >= d.remaining {
 		return nil, ErrInputTooLarge
 	}
 	d.remaining -= len(path) + 1
-	n := &schemaNode{doc: d, base: base, path: path, raw: raw, policy: policy}
+	n := &schemaNode{doc: d, base: base, path: path, raw: raw, policy: policy, resource: resource}
+	if resource == nil {
+		n.resource = n
+	}
 	d.nodes[path] = n
 	object := n.object()
 	if object == nil {
@@ -262,6 +286,7 @@ func (d *schemaDocument) scan(raw any, base, path string, policy dialect) (*sche
 				return nil, ErrUnsupportedDraft
 			}
 			n.policy = dialect{Draft: draft}
+			n.resource = n
 		} else {
 			return nil, err
 		}
@@ -283,13 +308,12 @@ func (d *schemaDocument) scan(raw any, base, path string, policy dialect) (*sche
 				return nil, err
 			}
 			uri = strings.TrimSuffix(uri, "#")
-			if len(uri) > d.remaining {
-				return nil, ErrInputTooLarge
+			if err := d.register(uri, n); err != nil {
+				return nil, err
 			}
-			d.remaining -= len(uri)
-			d.index[uri] = n
 			if !strings.HasPrefix(id, "#") {
 				n.base = uri
+				n.resource = n
 			}
 		}
 	}
@@ -302,12 +326,14 @@ func (d *schemaDocument) scan(raw any, base, path string, policy dialect) (*sche
 		if err != nil {
 			return nil, err
 		}
-		d.index[uri] = n
+		if err := d.register(uri, n); err != nil {
+			return nil, err
+		}
 	}
 	scanChild := func(value any, segments ...string) error {
 		switch value.(type) {
 		case bool, map[string]any:
-			_, err := d.scan(value, n.base, childPath(path, segments...), policy)
+			_, err := d.scan(value, n.base, childPath(path, segments...), policy, n.resource)
 			return err
 		}
 		return nil
@@ -406,15 +432,22 @@ func (r *resolution) resolve(ref, base string, policy dialect) (*schemaNode, err
 	}
 	resolved = strings.TrimSuffix(resolved, "#")
 	file, frag, _ := strings.Cut(resolved, "#")
-	if node := r.store.index[resolved]; node != nil {
-		return node, nil
+	embedded, err := embeddedMetaSchema(file)
+	if err != nil {
+		return nil, err
 	}
-	if decoded, err := url.PathUnescape(frag); err == nil && decoded != frag && !strings.HasPrefix(decoded, "/") {
-		if node := r.store.index[file+"#"+decoded]; node != nil {
+	root := embedded
+	if root == nil {
+		if node := r.store.index[resolved]; node != nil {
 			return node, nil
 		}
+		if decoded, err := url.PathUnescape(frag); err == nil && decoded != frag && !strings.HasPrefix(decoded, "/") {
+			if node := r.store.index[file+"#"+decoded]; node != nil {
+				return node, nil
+			}
+		}
+		root = r.store.index[file]
 	}
-	root := r.store.index[file]
 	if root == nil {
 		root, err = r.load(file, policy)
 		if err != nil {
@@ -432,7 +465,7 @@ func (r *resolution) resolve(ref, base string, policy dialect) (*schemaNode, err
 		return nil, err
 	}
 	if len(pointer.paths) > r.store.limits.MaxDepth {
-		return nil, ErrMaxDepthExceeded
+		return nil, schemaInputError(ErrMaxDepthExceeded)
 	}
 	location := lateLocation{root, pointer.Pointer()}
 	if node := r.late[location]; node != nil {
@@ -468,24 +501,47 @@ func (r *resolution) resolve(ref, base string, policy dialect) (*schemaNode, err
 		}
 	}
 	doc := newSchemaDocument(r.store.limits.MaxSchemaBytes)
-	node, err := doc.scan(value, scope.base, path, scope.policy)
+	doc.enclosingResource = scope.resource
+	node, err := doc.scan(value, scope.base, path, scope.policy, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnresolvableRef, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnresolvableRef, schemaInputError(err))
 	}
 	r.late[location] = node
 	// A pointer into an extension or literal can be a schema, but its identifiers
 	// cannot register new global names until that location is actually referenced.
-	maps.Copy(r.store.index, doc.index)
+	if embedded == nil {
+		maps.Copy(r.store.index, doc.index)
+	}
 	return node, nil
 }
 
 func (r *resolution) load(file string, policy dialect) (*schemaNode, error) {
-	if draft, err := ParseDraft(file); err == nil {
+	if r.store.retriever == nil {
+		return nil, ErrRemoteRefDisabled
+	}
+	raw, err := r.store.retriever.Retrieve(file)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnresolvableRef, err)
+	}
+	schema, err := DecodeJSONWithLimits(raw, r.remainingBytes, r.store.limits.MaxDepth)
+	if err != nil {
+		return nil, schemaInputError(err)
+	}
+	r.remainingBytes -= len(raw)
+	return r.store.add(file, schema, policy)
+}
+
+// The embedded registry is built with package limits and is never exposed to
+// user registration or retrieval. Both URI schemes resolve to the same nodes.
+var embeddedRegistry = sync.OnceValues(func() (map[Draft]*schemaNode, error) {
+	registry := make(map[Draft]*schemaNode)
+	store := NewSchemaStorage()
+	for _, draft := range []Draft{Draft3, Draft4, Draft6, Draft7, Draft201909} {
 		raw, err := draft.metaJSON()
 		if err != nil {
 			return nil, err
 		}
-		schema, err := decodeLimited(raw, r.store.limits.MaxSchemaBytes, r.store.limits.MaxDepth)
+		schema, err := DecodeJSON(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -497,19 +553,23 @@ func (r *resolution) load(file string, policy dialect) (*schemaNode, error) {
 				}
 			}
 		}
-		return r.store.add(file, schema, dialect{Draft: draft})
+		root, err := store.add(draft.WithoutFragment(), schema, dialect{Draft: draft})
+		if err != nil {
+			return nil, err
+		}
+		registry[draft] = root
 	}
-	if r.store.retriever == nil {
-		return nil, ErrRemoteRefDisabled
+	return registry, nil
+})
+
+func embeddedMetaSchema(uri string) (*schemaNode, error) {
+	if !strings.HasPrefix(uri, "http://json-schema.org/") && !strings.HasPrefix(uri, "https://json-schema.org/") {
+		return nil, nil
 	}
-	raw, err := r.store.retriever.Retrieve(file)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnresolvableRef, err)
+	draft, err := ParseDraft(uri)
+	if err != nil || draft == Draft202012 {
+		return nil, nil
 	}
-	schema, err := decodeLimited(raw, r.remainingBytes, r.store.limits.MaxDepth)
-	if err != nil {
-		return nil, err
-	}
-	r.remainingBytes -= len(raw)
-	return r.store.add(file, schema, policy)
+	registry, err := embeddedRegistry()
+	return registry[draft], err
 }

@@ -395,3 +395,102 @@ func TestHelpersAndServiceIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisteredSchemaMetaValidation(t *testing.T) {
+	t.Parallel()
+	const malformed = `{"required":"not-an-array"}`
+	for name, register := range map[string]func(*laraveljsonschema.Config){
+		"structured": func(c *laraveljsonschema.Config) {
+			c.Schemas = map[string]any{"invalid": map[string]any{"required": "not-an-array"}}
+		},
+		"encoded": func(c *laraveljsonschema.Config) {
+			c.SchemaJSON = map[string][]byte{"invalid": []byte(malformed)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := buildApp(t, laraveljsonschema.New(register, func(c *laraveljsonschema.Config) {
+				c.ValidateSchema = true
+			}), nil)
+			if !errors.Is(err, jsonschema.ErrInvalidConfig) || !errors.Is(err, jsonschema.ErrInvalidSchema) {
+				t.Fatalf("expected boot failure for invalid registered schema, got %v", err)
+			}
+			app := ruleApp(t, laraveljsonschema.New(register), nil, func(r *routing.Router) {
+				r.Post("/schema", documentRoute[any](laraveljsonschema.RuleRef("invalid").Mode(jsonschema.CheckModeValidateSchema)))
+			})
+			app.PostJSON("/api/schema", map[string]any{"document": true}).AssertStatus(http.StatusInternalServerError)
+		})
+	}
+}
+
+type failingRetriever struct{}
+
+func (failingRetriever) Retrieve(string) ([]byte, error) {
+	return nil, errors.New("secret-internal-host-10.0.0.42/private.json")
+}
+
+func TestDebugResponsesHideRetrieverErrors(t *testing.T) {
+	t.Parallel()
+	pkg := laraveljsonschema.New(func(c *laraveljsonschema.Config) {
+		c.Retriever = failingRetriever{}
+	})
+	app := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{pkg},
+		Routes: laravel.Routes{
+			Web: func(r *routing.Router, _ *config.Config) {
+				r.Get("/retrieval", func(req *web.Request) *web.Response {
+					check := laraveljsonschema.RuleRef("https://example.test/schema")
+					if err := check.Validate(req.Context(), validation.Field{Path: "document", Value: true}); err != nil {
+						return web.Fail(err)
+					}
+					return web.Text("ok")
+				})
+			},
+		},
+	}, laraveltest.Env(map[string]string{"APP_DEBUG": "true"}))
+	for _, accept := range []string{"application/json", "text/html"} {
+		t.Run(accept, func(t *testing.T) {
+			res := app.WithHeader("Accept", accept).Get("/retrieval").
+				AssertStatus(http.StatusInternalServerError)
+			if contentType := res.Header.Get("Content-Type"); !strings.HasPrefix(contentType, accept) {
+				t.Fatalf("Content-Type = %q, want %s", contentType, accept)
+			}
+			for _, secret := range []string{"secret-internal-host", "private.json"} {
+				if strings.Contains(res.Body, secret) {
+					t.Fatalf("response exposed %q", secret)
+				}
+			}
+		})
+	}
+}
+
+func TestSchemaAndDocumentErrorOriginsHTTP(t *testing.T) {
+	t.Parallel()
+	const largeURI = "https://example.test/large"
+	const deepURI = "https://example.test/deep"
+	const numericURI = "https://example.test/numeric"
+	large := `{"description":"` + strings.Repeat("x", 200) + `"}`
+	deep := `{"not":{"not":{"not":{"not":{"not":true}}}}}`
+	invalidNumber := `{"minimum":1e10001}`
+	app := ruleApp(t, laraveljsonschema.New(func(c *laraveljsonschema.Config) {
+		c.Limits.MaxSchemaBytes, c.Limits.MaxDepth, c.Limits.MaxPatternLength = 128, 4, 8
+		c.Retriever = jsonschema.NewPredefinedStringRetriever(map[string]string{
+			largeURI: large, deepURI: deep, numericURI: invalidNumber,
+		})
+	}), nil, func(r *routing.Router) {
+		for path, check := range map[string]laraveljsonschema.ValidationRule{
+			"large-inline":    laraveljsonschema.Rule(map[string]any{"description": strings.Repeat("x", 200)}),
+			"deep-inline":     laraveljsonschema.Rule(deep),
+			"large-retrieved": laraveljsonschema.RuleRef(largeURI),
+			"deep-retrieved":  laraveljsonschema.RuleRef(deepURI),
+			"bad-number":      laraveljsonschema.RuleRef(numericURI),
+			"regex-format":    laraveljsonschema.Rule(`{"format":"regex"}`),
+		} {
+			r.Post("/"+path, documentRoute[any](check))
+		}
+	})
+	for _, path := range []string{"large-inline", "deep-inline", "large-retrieved", "deep-retrieved", "bad-number"} {
+		app.PostJSON("/api/"+path, map[string]any{"document": true}).AssertStatus(http.StatusInternalServerError)
+	}
+	app.PostJSON("/api/regex-format", map[string]any{"document": `"123456789"`}).
+		AssertStatus(http.StatusUnprocessableEntity)
+}

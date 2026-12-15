@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -89,7 +90,7 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 	}
 
 	svc := serviceFrom(ctx)
-	schema, err := inlineSchema(r.schema, svc.config.Limits.MaxSchemaBytes)
+	schema, err := inlineSchema(r.schema, svc.config.Limits)
 	if err != nil {
 		return misconfigured(ctx, field, err)
 	}
@@ -98,7 +99,7 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 	if strings.TrimSpace(r.message) != "" {
 		message = r.message
 	}
-	document, err := decodeDocument(field.Value, svc.config.Limits.MaxDocumentBytes)
+	document, err := decodeDocument(field.Value, svc.config.Limits)
 	if err != nil {
 		return field.Fail(message)
 	}
@@ -109,7 +110,11 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 	}
 	result, err := svc.validator.Validate(document, schema, modes...)
 	if result != nil && result.ErrorMask()&jsonschema.ErrorSchemaValidation != 0 {
-		return misconfigured(ctx, field, jsonschema.ErrInvalidSchema)
+		if err == nil {
+			first := result.ErrorsFor(jsonschema.ErrorSchemaValidation)[0]
+			err = fmt.Errorf("%w at %q: %s", jsonschema.ErrInvalidSchema, first.Pointer, first.Message)
+		}
+		return misconfigured(ctx, field, err)
 	}
 	switch {
 	case err != nil && !documentError(err):
@@ -126,15 +131,15 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 	}
 }
 
-func inlineSchema(schema any, limit int) (any, error) {
+func inlineSchema(schema any, limits jsonschema.Limits) (any, error) {
 	var err error
 	switch raw := schema.(type) {
 	case []byte:
-		schema, err = decodeBytes(raw, limit)
+		schema, err = jsonschema.DecodeJSONWithLimits(raw, limits.MaxSchemaBytes, limits.MaxDepth)
 	case json.RawMessage:
-		schema, err = decodeBytes(raw, limit)
+		schema, err = jsonschema.DecodeJSONWithLimits(raw, limits.MaxSchemaBytes, limits.MaxDepth)
 	case string:
-		schema, err = decodeString(raw, limit)
+		schema, err = decodeString(raw, limits.MaxSchemaBytes, limits.MaxDepth)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", jsonschema.ErrInvalidSchema, err)
@@ -149,30 +154,112 @@ func inlineSchema(schema any, limit int) (any, error) {
 	}
 }
 
-func decodeString(raw string, limit int) (any, error) {
+func decodeString(raw string, limit, depth int) (any, error) {
 	if len(raw) > limit {
 		return nil, jsonschema.ErrInputTooLarge
 	}
-	return jsonschema.DecodeJSON([]byte(raw))
+	return jsonschema.DecodeJSONWithLimits([]byte(raw), limit, depth)
 }
 
-func decodeDocument(value any, limit int) (any, error) {
+func decodeDocument(value any, limits jsonschema.Limits) (any, error) {
 	switch raw := value.(type) {
 	case string:
-		return decodeString(raw, limit)
+		return decodeString(raw, limits.MaxDocumentBytes, limits.MaxDepth)
 	case []byte:
-		return decodeBytes(raw, limit)
+		return jsonschema.DecodeJSONWithLimits(raw, limits.MaxDocumentBytes, limits.MaxDepth)
 	case json.RawMessage:
-		return decodeBytes(raw, limit)
+		return jsonschema.DecodeJSONWithLimits(raw, limits.MaxDocumentBytes, limits.MaxDepth)
 	default:
-		// Encode structured fields with Go's JSON tags and marshalers, stopping
-		// the stream if the encoded document cannot fit the byte budget.
-		dst := limitedBuffer{remaining: limit}
+		remaining := limits.MaxDocumentBytes
+		return copyDocument(value, limits.MaxDepth, &remaining)
+	}
+}
+
+// copyDocument preflights ordinary form fields without serializing them. It
+// keeps the JSON number representation used by the binder's previous round trip.
+func copyDocument(value any, depth int, remaining *int) (any, error) {
+	if depth < 0 {
+		return nil, jsonschema.ErrMaxDepthExceeded
+	}
+	if !chargeDocument(remaining, 1) {
+		return nil, jsonschema.ErrInputTooLarge
+	}
+	switch raw := value.(type) {
+	case map[string]any:
+		if raw == nil {
+			return nil, nil
+		}
+		if len(raw) > *remaining {
+			return nil, jsonschema.ErrInputTooLarge
+		}
+		object := make(map[string]any, len(raw))
+		for key, child := range raw {
+			if !chargeDocument(remaining, len(key)) {
+				return nil, jsonschema.ErrInputTooLarge
+			}
+			copied, err := copyDocument(child, depth-1, remaining)
+			if err != nil {
+				return nil, err
+			}
+			object[key] = copied
+		}
+		return object, nil
+	case []any:
+		if raw == nil {
+			return nil, nil
+		}
+		if len(raw) > *remaining {
+			return nil, jsonschema.ErrInputTooLarge
+		}
+		array := make([]any, len(raw))
+		for i, child := range raw {
+			copied, err := copyDocument(child, depth-1, remaining)
+			if err != nil {
+				return nil, err
+			}
+			array[i] = copied
+		}
+		return array, nil
+	case nil, bool, int, int64:
+		return value, nil
+	case string:
+		if !chargeDocument(remaining, len(raw)) {
+			return nil, jsonschema.ErrInputTooLarge
+		}
+		return raw, nil
+	case float64:
+		if math.IsInf(raw, 0) || math.IsNaN(raw) {
+			return nil, jsonschema.ErrInvalidJSON
+		}
+		format := byte('f')
+		if absolute := math.Abs(raw); absolute != 0 && (absolute < 1e-6 || absolute >= 1e21) {
+			format = 'e'
+		}
+		return copyDocumentNumber(json.Number(strconv.FormatFloat(raw, format, -1, 64)), remaining)
+	case json.Number:
+		return copyDocumentNumber(raw, remaining)
+	default:
+		// Encode custom Go types with JSON tags and marshalers, stopping the
+		// stream if the encoded value cannot fit the remaining budget.
+		dst := limitedBuffer{remaining: *remaining}
 		if err := jsonv2.MarshalWrite(&dst, value, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false)); err != nil {
 			return nil, err
 		}
-		return jsonschema.DecodeJSON(dst.buf.Bytes())
+		*remaining = dst.remaining
+		return jsonschema.DecodeJSONWithLimits(dst.buf.Bytes(), dst.buf.Len(), depth)
 	}
+}
+
+func chargeDocument(remaining *int, bytes int) bool {
+	*remaining -= bytes
+	return *remaining >= 0
+}
+
+func copyDocumentNumber(number json.Number, remaining *int) (any, error) {
+	if !chargeDocument(remaining, len(number)) {
+		return nil, jsonschema.ErrInputTooLarge
+	}
+	return number, nil
 }
 
 type limitedBuffer struct {
@@ -189,13 +276,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 func documentError(err error) bool {
-	// A retrieval error can wrap one of the input errors. Its outer
-	// classification still makes it a schema configuration error.
-	for _, kind := range []error{
-		jsonschema.ErrInvalidConfig, jsonschema.ErrInvalidSchema, jsonschema.ErrNoSchema,
-		jsonschema.ErrRemoteRefDisabled, jsonschema.ErrUnresolvableRef, jsonschema.ErrCyclicRef,
-		jsonschema.ErrUnsupportedDraft, jsonschema.ErrInvalidPattern, jsonschema.ErrPatternTooLong,
-	} {
+	for _, kind := range schemaErrorKinds {
 		if errors.Is(err, kind) {
 			return false
 		}
@@ -231,5 +312,26 @@ func quoteDetail(value string) string {
 
 func misconfigured(ctx context.Context, field validation.Field, err error) error {
 	slog.ErrorContext(ctx, "JSON Schema rule failed", "field", field.Path, "error", err)
-	return &web.Error{Status: http.StatusInternalServerError, Message: misconfiguredMessage, Err: err}
+	return &web.Error{Status: http.StatusInternalServerError, Message: misconfiguredMessage, Err: sanitizeSchemaError(err)}
+}
+
+var schemaErrorKinds = []error{
+	jsonschema.ErrInvalidConfig, jsonschema.ErrInvalidSchema, jsonschema.ErrNoSchema,
+	jsonschema.ErrRemoteRefDisabled, jsonschema.ErrUnresolvableRef, jsonschema.ErrCyclicRef,
+	jsonschema.ErrUnsupportedDraft, jsonschema.ErrInvalidPattern, jsonschema.ErrPatternTooLong,
+}
+
+func sanitizeSchemaError(err error) error {
+	for _, kind := range schemaErrorKinds {
+		if errors.Is(err, kind) {
+			return kind
+		}
+	}
+	for _, kind := range []error{jsonschema.ErrInputTooLarge, jsonschema.ErrMaxDepthExceeded,
+		jsonschema.ErrInvalidJSON, jsonschema.ErrMaxRefStepsExceeded} {
+		if errors.Is(err, kind) {
+			return kind
+		}
+	}
+	return jsonschema.ErrInvalidSchema
 }

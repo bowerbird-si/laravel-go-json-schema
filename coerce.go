@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func (e *evaluation) checkType(value *any, n *schemaNode, path JSONPointer, depth int) {
+func (e *evaluation) checkType(value *any, n *schemaNode, path *instancePath, depth int) {
 	raw, exists := n.object()["type"]
 	if !exists {
 		return
@@ -17,6 +17,9 @@ func (e *evaluation) checkType(value *any, n *schemaNode, path JSONPointer, dept
 	}
 	isMatch := func(coerce bool) bool {
 		for i, candidate := range types {
+			if !e.spend(1) {
+				return false
+			}
 			if name, ok := candidate.(string); ok {
 				if !knownType(name, n.policy) {
 					e.fatal = ErrInvalidSchema
@@ -60,7 +63,11 @@ func (e *evaluation) checkType(value *any, n *schemaNode, path JSONPointer, dept
 	if isMatch(early) || (coerce && !early && e.fatal == nil && isMatch(true)) || e.fatal != nil {
 		return
 	}
-	if n.policy.modern() {
+	if e.speculative != 0 || !e.typeDiagnosticFits(len(types)) {
+		e.fail(path, ConstraintType)
+		return
+	}
+	if n.policy.modern() && e.mode&CheckModeStrict != 0 {
 		expected := make([]string, len(types))
 		for i, candidate := range types {
 			name, ok := candidate.(string)
@@ -139,7 +146,7 @@ func (e *evaluation) isType(value any, name string, policy dialect) bool {
 		_, ok := numberText(value)
 		return ok
 	case "integer":
-		if !policy.modern() {
+		if !policy.modern() || e.mode&CheckModeStrict == 0 {
 			return legacyInteger(value)
 		}
 		n, ok := e.numberValue(value)

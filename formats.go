@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-func (e *evaluation) string(value string, n *schemaNode, path JSONPointer) {
+func (e *evaluation) string(value string, n *schemaNode, path *instancePath) {
 	schema := n.object()
 	if schema["minLength"] != nil || schema["maxLength"] != nil {
 		if !e.spend(len(value)) {
@@ -29,9 +29,9 @@ func (e *evaluation) string(value string, n *schemaNode, path JSONPointer) {
 		if !e.spend(len(value)) {
 			return
 		}
-		re, err := e.v.pattern(pattern)
+		re, err := e.pattern(pattern, true)
 		if err != nil {
-			e.fatal = err
+			e.fatal = schemaInputError(err)
 			return
 		}
 		if !e.matchPattern(re, value) && e.fatal == nil {
@@ -42,7 +42,7 @@ func (e *evaluation) string(value string, n *schemaNode, path JSONPointer) {
 		if !e.spend(len(value)) {
 			return
 		}
-		name, valid, err := e.v.checkFormat(format, value, n.policy)
+		name, valid, err := e.checkFormat(format, value, n.policy)
 		if err != nil {
 			e.fatal = err
 			return
@@ -52,14 +52,15 @@ func (e *evaluation) string(value string, n *schemaNode, path JSONPointer) {
 			case ConstraintFormatDate:
 				e.fail(path, name, "date", value, "format", format)
 			case ConstraintFormatDateTime, ConstraintFormatTime:
+				var detail any = value
 				if n.policy.legacy {
-					value = strconv.Quote(value)
+					detail = quotedDiagnostic(value)
 				}
 				key := "time"
 				if name == ConstraintFormatDateTime {
 					key = "dateTime"
 				}
-				e.fail(path, name, key, value, "format", format)
+				e.fail(path, name, key, detail, "format", format)
 			case ConstraintFormatDateUTC, ConstraintFormatDuration, ConstraintFormatRegex:
 				e.fail(path, name, "value", value, "format", format)
 			default:
@@ -72,7 +73,7 @@ func (e *evaluation) string(value string, n *schemaNode, path JSONPointer) {
 	}
 }
 
-func (e *evaluation) content(value string, schema map[string]any, path JSONPointer) {
+func (e *evaluation) content(value string, schema map[string]any, path *instancePath) {
 	encoding, _ := schema["contentEncoding"].(string)
 	mediaType, _ := schema["contentMediaType"].(string)
 	if encoding == "base64" {
@@ -108,8 +109,8 @@ var (
 	templateVariablePattern = regexp.MustCompile(`^([a-zA-Z0-9_]|%[a-fA-F0-9]{2})+(\.([a-zA-Z0-9_]|%[a-fA-F0-9]{2})+)*(\*|:[1-9][0-9]{0,3})?$`)
 )
 
-func (v *Validator) checkFormat(format, value string, policy dialect) (ConstraintName, bool, error) {
-	if custom := v.formats[format]; custom != nil {
+func (e *evaluation) checkFormat(format, value string, policy dialect) (ConstraintName, bool, error) {
+	if custom := e.v.formats[format]; custom != nil && e.context != ErrorSchemaValidation {
 		return ConstraintFormatURL, custom(value), nil
 	}
 	var name ConstraintName
@@ -141,8 +142,8 @@ func (v *Validator) checkFormat(format, value string, policy dialect) (Constrain
 	case "duration":
 		name, valid = ConstraintFormatDuration, durationPattern.MatchString(value)
 	case "regex":
-		_, err := v.pattern(value)
-		if err == ErrPatternTooLong {
+		_, err := e.pattern(value, e.context == ErrorSchemaValidation)
+		if err != nil && err != ErrInvalidPattern && err != ErrPatternTooLong {
 			return ConstraintFormatRegex, false, err
 		}
 		name, valid = ConstraintFormatRegex, err == nil

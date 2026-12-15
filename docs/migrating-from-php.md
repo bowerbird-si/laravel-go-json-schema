@@ -68,6 +68,9 @@ coerced := result.Value()
 ## Deliberate differences
 
 - **Remote `$ref` retrieval (`ref.remote_retrieval`):** Off by default (`ErrRemoteRefDisabled`). Register external schemas in `SchemaStorage` or pass `PredefinedRetriever` or a custom `Retriever`. Official Draft-03..2019-09 meta-schemas are embedded offline.
+- **Constraint replacement (`Factory::setConstraintClass`):** Built-in Go assertions have fixed implementations. Register a format with `WithCustomFormat` or run application-specific assertions before or after validation.
+- **URI translation (`UriRetriever::setTranslation`):** The embedded meta-schema mappings are fixed. Replace PHP's `UriRetriever::setTranslation` rules with explicit schema names or a custom `Retriever` that maps application URIs.
+- **Numeric precision.** `multipleOf` and `divisibleBy` use exact decimal arithmetic with `math/big.Rat`. Inputs near a multiple that PHP accepts within its `1e-10` floating-point tolerance can fail validation in Go.
 - **No standalone CLI binary (`cli.validate_json`):** The package ships as a Go library and Laravel for Go adapter without a `validate-json` binary.
 - **Non-mutating `Validate`:** Calling `Validate` leaves the caller's Go maps and slices unchanged and returns coerced or default-populated output in `result.Value()`. Use `ValidatePtr(&value, schema, mode)` when you want in-place replacement.
 - **Stateless concurrent `Validator`:** You can share a single `*jsonschema.Validator` across goroutines without calling `reset()` between requests.

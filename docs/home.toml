@@ -59,13 +59,14 @@ lang = "go"
 code = '''
 validator := jsonschema.NewValidator()
 document := []byte(`{"quantity":"2"}`)
-schema := []byte(`{"properties":{"quantity":{"type":"integer","minimum":1}}}`)
+schema := []byte(`{"properties":{"quantity":{"type":"integer","minimum":1},"active":{"type":"boolean","default":true}}}`)
 
-result, err := validator.ValidateJSON(document, schema, jsonschema.CheckModeCoerceTypes)
+result, err := validator.ValidateJSON(document, schema, jsonschema.CheckModeCoerceTypes|jsonschema.CheckModeApplyDefaults)
 if err != nil {
 	return err
 }
-fmt.Println(result.Valid(), result.Value().(map[string]any)["quantity"])
+value := result.Value().(map[string]any)
+fmt.Println(result.Valid(), value["quantity"], value["active"])
 '''
 
 [[example]]

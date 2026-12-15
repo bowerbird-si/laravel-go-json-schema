@@ -26,7 +26,13 @@ func TestModeDispatch(t *testing.T) {
 	requireValidation(t, v, `"s"`, `{"type":"integer"}`, false, CheckModeNone)
 	requireValidation(t, v, `1.0`, `{"type":"integer"}`, false, CheckModeNormal)
 	requireValidation(t, v, `1.0`, `{"type":"integer"}`, true, CheckModeStrict)
-	requireValidation(t, v, `1.0`, `{"$schema":"http://json-schema.org/draft-07/schema","type":"integer"}`, true)
+	const draft7Integer = `{"$schema":"http://json-schema.org/draft-07/schema#","type":"integer"}`
+	requireValidation(t, v, `1.0`, draft7Integer, false, CheckModeNormal)
+	requireValidation(t, v, `1.0`, draft7Integer, true, CheckModeStrict)
+	result := requireValidation(t, v, `"42"`, `{"type":"integer"}`, false)
+	if result.Value() != "42" {
+		t.Fatalf("default mode coerced the document: %#v", result.Value())
+	}
 	requireValidation(t, v, `{}`, `{"type":"array"}`, false)
 	requireValidation(t, v, `{}`, `{"type":"array"}`, true, CheckModeTypeCast)
 	requireValidation(t, v, `{"0":"s"}`, `{"items":{"type":"number"}}`, false, CheckModeTypeCast)
@@ -123,9 +129,9 @@ func TestErrorsAndMetaValidation(t *testing.T) {
 		t.Fatalf("exception = %v", err)
 	}
 	got := result.Errors()
-	if len(got) != 2 || got[0].Pointer != "/a~1b~0/0" || got[0].Property != "a/b~[0]" ||
+	if len(got) != 1 || got[0].Pointer != "/a~1b~0/0" || got[0].Property != "a/b~[0]" ||
 		got[0].Message != "Boolean value found, but an object is required" ||
-		result.ErrorMask() != ErrorDocumentValidation || result.NumErrors(ErrorDocumentValidation) != 2 ||
+		result.ErrorMask() != ErrorDocumentValidation || result.NumErrors(ErrorDocumentValidation) != 1 ||
 		result.NumErrors(ErrorSchemaValidation) != 0 {
 		t.Fatalf("errors = %#v", got)
 	}
@@ -181,7 +187,6 @@ func TestResourceLimits(t *testing.T) {
 		{`"a"`, `{"pattern":"123456789"}`, ErrPatternTooLong},
 		{`"a"`, `{"format":"regex","pattern":"["}`, ErrInvalidPattern},
 		{`null`, `{"anyOf":[{},{"pattern":"["}]}`, ErrInvalidPattern},
-		{`"123456789"`, `{"format":"regex"}`, ErrPatternTooLong},
 		{`[{},{"x":0},{"x":1}]`, `{"uniqueItems":true}`, ErrInputTooLarge},
 		{`1e99999999`, `{}`, ErrInvalidJSON},
 		{`1e-99999999`, `{}`, ErrInvalidJSON},
@@ -198,8 +203,12 @@ func TestResourceLimits(t *testing.T) {
 			}
 		})
 	}
+	regex := requireValidation(t, v, `"123456789"`, `{"format":"regex"}`, false)
+	if regex.Errors()[0].Constraint.Name != string(ConstraintFormatRegex) {
+		t.Fatal(regex.Errors())
+	}
 	for _, pattern := range []string{"a", "b", "c"} {
-		if _, err := v.pattern(pattern); err != nil {
+		if _, err := v.patternWithin(pattern, compiledPatternBudget); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,4 +281,145 @@ func TestRegexUnicodeAndContent(t *testing.T) {
 	const content = `"contentMediaType":"application/json","contentEncoding":"base64"`
 	requireValidation(t, v, `"ezp9"`, `{"$schema":"http://json-schema.org/draft-07/schema",`+content+`}`, false)
 	requireValidation(t, v, `"ezp9"`, `{"$schema":"https://json-schema.org/draft/2019-09/schema",`+content+`}`, true)
+}
+
+func TestEmbeddedMetaSchemaCannotBeShadowed(t *testing.T) {
+	for _, schema := range []string{
+		`{"$schema":"http://json-schema.org/draft-07/schema#","$id":"http://json-schema.org/draft-07/schema#","required":"not-an-array"}`,
+		`{"id":"https://json-schema.org/draft-04/schema#","required":"not-an-array"}`,
+	} {
+		result := requireValidation(t, NewValidator(), `null`, schema, false, CheckModeValidateSchema)
+		if result.ErrorMask() != ErrorSchemaValidation {
+			t.Fatalf("expected meta-schema rejection: %v", result.Errors())
+		}
+	}
+}
+
+func TestMetaValidationOfReferencedResources(t *testing.T) {
+	const uri = "https://example.test/registered"
+	const invalid = `{"required":"not-an-array","definitions":{"valid":{"type":"integer"}},"extension":{"valid":{"type":"integer"}}}`
+	schema, err := DecodeJSON([]byte(invalid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, opt := range map[string]Option{
+		"registered": WithPredefinedSchemas(map[string]any{uri: schema}),
+		"retrieved":  WithRetriever(NewPredefinedStringRetriever(map[string]string{uri: invalid})),
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := NewValidator(opt)
+			for _, target := range []string{uri, uri + "#/definitions/valid", uri + "#/extension/valid"} {
+				ref := fmt.Sprintf(`{"$ref":%q}`, target)
+				requireValidation(t, v, `42`, ref, true)
+				result := requireValidation(t, v, `42`, ref, false, CheckModeValidateSchema)
+				if result.ErrorMask() != ErrorSchemaValidation {
+					t.Fatalf("expected meta-schema rejection: %v", result.Errors())
+				}
+			}
+		})
+	}
+}
+
+func TestExceptionsStopsAtFirstCommittedViolation(t *testing.T) {
+	laterCalled := false
+	v := NewValidator(WithCustomFormat("later", func(string) bool {
+		laterCalled = true
+		return false
+	}))
+	schema := `{"allOf":[{"type":"integer"},{"format":"later"}]}`
+	result, err := v.ValidateJSON([]byte(`"word"`), []byte(schema), CheckModeExceptions)
+	var failure *ValidationFailureError
+	if !errors.As(err, &failure) || failure.Violation.Constraint.Name != string(ConstraintType) ||
+		result.NumErrors(ErrorAll) != 1 || laterCalled {
+		t.Fatalf("result=%v, error=%v, later constraint called=%t", result, err, laterCalled)
+	}
+	requireValidation(t, v, `"word"`, `{"anyOf":[{"type":"integer"},{"type":"string"}]}`, true, CheckModeExceptions)
+}
+
+func TestDiagnosticByteBudget(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxErrors = 8
+	v := NewValidator(WithLimits(limits))
+	key := strings.Repeat("~/", 1024)
+	var document any = []any{false, false, false}
+	for range 24 {
+		document = map[string]any{key: document}
+	}
+	schema := map[string]any{
+		"additionalProperties": map[string]any{"$ref": "#"},
+		"items":                map[string]any{"type": "integer"},
+	}
+	result, err := v.Validate(document, schema)
+	if err != nil || result.Valid() || result.ErrorMask() != ErrorDocumentValidation {
+		t.Fatalf("result=%v, error=%v", result, err)
+	}
+	encoded, err := json.Marshal(result.Errors())
+	if err != nil || len(encoded) > 4096 {
+		t.Fatalf("diagnostics used %d bytes: %v", len(encoded), err)
+	}
+	shorter := strings.Repeat("x", 100)
+	data := map[string]any{shorter: []any{false, false, false, false, false, false, false, false}}
+	result, err = v.Validate(data, schema)
+	if err != nil || result.Valid() || result.NumErrors(ErrorAll) >= limits.MaxErrors {
+		t.Fatalf("expected the byte budget to cap diagnostics before the count limit: %v, %v", result, err)
+	}
+}
+
+func TestPatternPropertiesCompileBudget(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxRegexCacheEntries = 2
+	v := NewValidator(WithLimits(limits))
+	_, err := v.ValidateJSON([]byte(`{"a":1}`), []byte(`{"patternProperties":{"a":{},"b":{},"c":{}}}`))
+	if !errors.Is(err, ErrInvalidSchema) || !errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("expected schema resource limit, got %v", err)
+	}
+	if v.regex.entries["c"] != nil {
+		t.Fatal("compiled a pattern after exhausting the cap")
+	}
+
+	limits.MaxRegexCacheEntries = 100
+	v = NewValidator(WithLimits(limits))
+	patterns := make(map[string]any)
+	for i := range 12 {
+		patterns[fmt.Sprintf("a{1000}b{1000}c{1000}d{1000}e{1000}f{1000}g{1000}h{1000}i{1000}j{1000}k{1000}l{1000}%02d", i)] = true
+	}
+	_, err = v.Validate(nil, map[string]any{"patternProperties": patterns})
+	if !errors.Is(err, ErrInvalidSchema) || !errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("expected aggregate compiled pattern limit, got %v", err)
+	}
+}
+
+func TestGeneratedDefaultsBudget(t *testing.T) {
+	v := NewValidator()
+	_, err := v.ValidateJSON([]byte(`[]`), []byte(`{"minItems":1000000,"items":{"default":null}}`), CheckModeApplyDefaults)
+	if !errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("expected limit on generated array defaults, got %v", err)
+	}
+
+	limits := DefaultLimits()
+	limits.MaxDocumentBytes = 64
+	v = NewValidator(WithLimits(limits))
+	_, err = v.ValidateJSON([]byte(`{}`), []byte(`{"properties":{"a":{"default":"abcdefghijklmnopqrstuvwxyz"},"b":{"default":"abcdefghijklmnopqrstuvwxyz"}}}`), CheckModeApplyDefaults)
+	if !errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("expected cumulative limit on generated property defaults, got %v", err)
+	}
+}
+
+func TestCustomFormatsLeaveBuiltInConstraintsIntact(t *testing.T) {
+	v := NewValidator(WithCustomFormat("integer", func(string) bool { return true }))
+	requireValidation(t, v, `"word"`, `{"format":"integer"}`, true)
+	result := requireValidation(t, v, `"word"`, `{"format":"integer","type":"integer"}`, false)
+	if result.Errors()[0].Constraint.Name != string(ConstraintType) {
+		t.Fatal(result.Errors())
+	}
+}
+
+func TestHomeExampleCoercionAndDefaults(t *testing.T) {
+	result := requireValidation(t, NewValidator(), `{"quantity":"2"}`,
+		`{"properties":{"quantity":{"type":"integer","minimum":1},"active":{"type":"boolean","default":true}}}`,
+		true, CheckModeCoerceTypes|CheckModeApplyDefaults)
+	value := result.Value().(map[string]any)
+	if value["quantity"] != int64(2) || value["active"] != true {
+		t.Fatal(value)
+	}
 }

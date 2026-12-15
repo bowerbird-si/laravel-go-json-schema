@@ -6,13 +6,16 @@ import (
 	"strconv"
 )
 
-func (e *evaluation) object(value *any, object map[string]any, n *schemaNode, path JSONPointer, depth int, annotations *evaluated) {
+func (e *evaluation) object(value *any, object map[string]any, n *schemaNode, path *instancePath, depth int, annotations *evaluated) {
 	schema, policy := n.object(), n.policy
 	keys := sortedKeys(object)
 	properties, _ := schema["properties"].(map[string]any)
 	required := make(map[string]bool)
 	if names, ok := schema["required"].([]any); ok && (policy.Draft != Draft3 || policy.legacy) {
 		for _, name := range names {
+			if !e.spend(1) {
+				return
+			}
 			key, ok := name.(string)
 			if !ok {
 				e.fatal = ErrInvalidSchema
@@ -22,7 +25,7 @@ func (e *evaluation) object(value *any, object map[string]any, n *schemaNode, pa
 		}
 	}
 	propertyKeys := sortedKeys(properties)
-	defaults := make(map[string]bool)
+	defaulted := false
 	for _, key := range propertyKeys {
 		if !e.spend(1) {
 			return
@@ -38,56 +41,55 @@ func (e *evaluation) object(value *any, object map[string]any, n *schemaNode, pa
 		_, exists := object[key]
 		if !exists && e.mode&CheckModeApplyDefaults != 0 && (e.mode&CheckModeOnlyRequiredDefaults == 0 || required[key]) {
 			if candidate, ok := e.propertyDefault(property); ok {
-				object[key] = e.copy(candidate)
-				defaults[key] = true
+				copied, _ := e.copyDefault(candidate, path.child(key).depth, len(key))
+				if e.fatal != nil {
+					return
+				}
+				object[key] = copied
+				defaulted = true
 			}
 		}
 	}
-	if len(defaults) != 0 {
+	if defaulted {
 		keys = sortedKeys(object)
 		// A loose empty array used as an object becomes a JSON object when populated.
 		*value = object
 	}
 	for _, name := range sortedKeys(required) {
+		if !e.spend(1) {
+			return
+		}
 		if _, exists := object[name]; !exists {
-			e.fail(path.WithAppendedPath(name), ConstraintRequired, "property", name)
+			e.fail(path.child(name), ConstraintRequired, "property", name)
 		}
 	}
 	e.checkCount(len(object), schema, path, ConstraintMinProperties, ConstraintMaxProperties, false)
 	patterns, _ := schema["patternProperties"].(map[string]any)
-	type propertyPattern struct {
-		re   *compiledPattern
-		node *schemaNode
-	}
-	compiled := make([]propertyPattern, 0, len(patterns))
-	for _, pattern := range sortedKeys(patterns) {
-		re, err := e.v.pattern(pattern)
-		if err != nil {
-			e.fatal = err
-			return
-		}
-		compiled = append(compiled, propertyPattern{re, n.child("patternProperties", pattern)})
-	}
+	patternKeys := sortedKeys(patterns)
 
 	for _, key := range keys {
 		if !e.spend(1) {
 			return
 		}
-		childPath := path.WithAppendedPath(key)
-		childPath.fromDefault = childPath.fromDefault || defaults[key]
+		childPath := path.child(key)
 		child := object[key]
 		_, defined := properties[key]
 		matched := defined
 		if defined {
 			e.eval(&child, n.child("properties", key), childPath, depth+1)
 		}
-		for _, pattern := range compiled {
+		for _, pattern := range patternKeys {
 			if !e.spend(len(key) + 1) {
 				return
 			}
-			if e.matchPattern(pattern.re, key) {
+			re, err := e.pattern(pattern, true)
+			if err != nil {
+				e.fatal = schemaInputError(err)
+				return
+			}
+			if e.matchPattern(re, key) {
 				matched = true
-				e.eval(&child, pattern.node, childPath, depth+1)
+				e.eval(&child, n.child("patternProperties", pattern), childPath, depth+1)
 			}
 		}
 		if !matched {
@@ -108,8 +110,7 @@ func (e *evaluation) object(value *any, object map[string]any, n *schemaNode, pa
 		}
 		if _, exists := schema["propertyNames"]; exists && policy.modern() {
 			// A property name is a distinct instance for cycle detection.
-			namePath := childPath
-			namePath.filename = "propertyName"
+			namePath := path.child(key)
 			if _, _, ok := e.try(key, n.child("propertyNames"), namePath, depth+1); !ok && e.fatal == nil {
 				e.fail(path, ConstraintPropertyNames, "property", key)
 			}
@@ -125,10 +126,10 @@ func (e *evaluation) object(value *any, object map[string]any, n *schemaNode, pa
 				continue
 			}
 			if schema["unevaluatedProperties"] == false {
-				e.fail(path.WithAppendedPath(key), ConstraintUnevaluatedProperties, "property", key)
+				e.fail(path.child(key), ConstraintUnevaluatedProperties, "property", key)
 			} else {
 				child := object[key]
-				e.eval(&child, n.child("unevaluatedProperties"), path.WithAppendedPath(key), depth+1)
+				e.eval(&child, n.child("unevaluatedProperties"), path.child(key), depth+1)
 				if e.mode&mutationModes != 0 {
 					object[key] = child
 				}
@@ -146,7 +147,7 @@ func (e *evaluation) propertyDefault(n *schemaNode) (any, bool) {
 			break
 		}
 		if len(seen) >= e.v.limits.MaxDepth {
-			e.fatal = ErrMaxDepthExceeded
+			e.fatal = schemaInputError(ErrMaxDepthExceeded)
 			break
 		}
 		seen[n] = true
@@ -163,7 +164,7 @@ func (e *evaluation) propertyDefault(n *schemaNode) (any, bool) {
 	return nil, false
 }
 
-func (e *evaluation) dependencies(value *any, object map[string]any, n *schemaNode, path JSONPointer, depth int, annotations *evaluated) {
+func (e *evaluation) dependencies(value *any, object map[string]any, n *schemaNode, path *instancePath, depth int, annotations *evaluated) {
 	keys := []string{"dependencies"}
 	if n.policy.Draft == Draft201909 {
 		keys = append(keys, "dependentRequired", "dependentSchemas")
@@ -238,26 +239,42 @@ func arrayKeywords(schema map[string]any) bool {
 	return false
 }
 
-func (e *evaluation) array(array []any, n *schemaNode, path JSONPointer, depth int, annotations *evaluated) []any {
+func (e *evaluation) array(array []any, n *schemaNode, path *instancePath, depth int, annotations *evaluated) []any {
 	schema, policy := n.object(), n.policy
 	items, hasItems := schema["items"]
 	tuple, isTuple := items.([]any)
-	defaulted := len(array)
 	if hasItems && e.mode&CheckModeApplyDefaults != 0 && e.mode&CheckModeOnlyRequiredDefaults == 0 {
 		end := len(tuple)
 		if !isTuple {
 			end = e.limit(schema, "minItems", len(array))
 		}
-		for i := len(array); i < end && e.spend(1); i++ {
-			item := n.child("items")
-			if isTuple {
-				item = n.child("items", strconv.Itoa(i))
+		childDepth := 1
+		if path != nil {
+			childDepth += path.depth
+		}
+		var repeated any
+		start := len(array)
+		for i := start; i < end && e.spend(1); i++ {
+			if isTuple || i == start {
+				item := n.child("items")
+				if isTuple {
+					item = n.child("items", strconv.Itoa(i))
+				}
+				candidate, ok := e.propertyDefault(item)
+				if !ok {
+					break
+				}
+				repeated = candidate
 			}
-			candidate, ok := e.propertyDefault(item)
-			if !ok {
-				break
+			copied, cost := e.copyDefault(repeated, childDepth, 0)
+			if e.fatal != nil {
+				return array
 			}
-			array = append(array, e.copy(candidate))
+			if !isTuple && i == start && end-i-1 > e.defaultBudget/cost {
+				e.fatal = ErrInputTooLarge
+				return array
+			}
+			array = append(array, copied)
 		}
 	}
 	e.checkCount(len(array), schema, path, ConstraintMinItems, ConstraintMaxItems, true)
@@ -269,8 +286,7 @@ func (e *evaluation) array(array []any, n *schemaNode, path JSONPointer, depth i
 			break
 		}
 		index := strconv.Itoa(i)
-		childPath := path.WithAppendedPath(index)
-		childPath.fromDefault = childPath.fromDefault || i >= defaulted
+		childPath := path.child(index)
 		childNode := n.child("items")
 		if isTuple {
 			if i < len(tuple) {
@@ -281,7 +297,7 @@ func (e *evaluation) array(array []any, n *schemaNode, path JSONPointer, depth i
 					break
 				}
 				if extra == false {
-					e.fail(path, ConstraintAdditionalItems, "property", path.ToPropertyPath(), "index", index)
+					e.fail(path, ConstraintAdditionalItems, "property", path, "index", index)
 					continue
 				}
 				childNode = n.child("additionalItems")
@@ -307,7 +323,7 @@ func (e *evaluation) array(array []any, n *schemaNode, path JSONPointer, depth i
 				return array
 			}
 			index := strconv.Itoa(i)
-			if _, candidate, ok := e.try(element, n.child("contains"), path.WithAppendedPath(index), depth+1); ok {
+			if _, candidate, ok := e.try(element, n.child("contains"), path.child(index), depth+1); ok {
 				count++
 				if e.mode&mutationModes != 0 {
 					array[i] = candidate
@@ -337,9 +353,9 @@ func (e *evaluation) array(array []any, n *schemaNode, path JSONPointer, depth i
 				continue
 			}
 			if schema["unevaluatedItems"] == false {
-				e.fail(path.WithAppendedPath(index), ConstraintUnevaluatedItems, "index", i)
+				e.fail(path.child(index), ConstraintUnevaluatedItems, "index", i)
 			} else {
-				e.eval(&child, n.child("unevaluatedItems"), path.WithAppendedPath(index), depth+1)
+				e.eval(&child, n.child("unevaluatedItems"), path.child(index), depth+1)
 				if e.mode&mutationModes != 0 {
 					array[i] = child
 				}
@@ -355,7 +371,7 @@ func (e *evaluation) limit(schema map[string]any, key string, fallback int) int 
 	if !exists {
 		return fallback
 	}
-	n, ok := e.numberValue(value)
+	n, ok := e.schemaNumber(value)
 	if !ok || !n.IsInt() || n.Sign() < 0 {
 		if e.fatal == nil {
 			e.fatal = ErrInvalidSchema
@@ -369,7 +385,7 @@ func (e *evaluation) limit(schema map[string]any, key string, fallback int) int 
 	return int(n.Num().Int64())
 }
 
-func (e *evaluation) checkCount(count int, schema map[string]any, path JSONPointer, minName, maxName ConstraintName, showCount bool) {
+func (e *evaluation) checkCount(count int, schema map[string]any, path *instancePath, minName, maxName ConstraintName, showCount bool) {
 	for _, name := range []ConstraintName{minName, maxName} {
 		key := string(name)
 		limit := e.limit(schema, key, -1)
@@ -383,7 +399,7 @@ func (e *evaluation) checkCount(count int, schema map[string]any, path JSONPoint
 	}
 }
 
-func (e *evaluation) number(instance any, n *schemaNode, path JSONPointer) {
+func (e *evaluation) number(instance any, n *schemaNode, path *instancePath) {
 	schema, policy := n.object(), n.policy
 	if schema["minimum"] == nil && schema["maximum"] == nil && schema["exclusiveMinimum"] == nil &&
 		schema["exclusiveMaximum"] == nil && schema["multipleOf"] == nil && schema["divisibleBy"] == nil {
@@ -420,7 +436,7 @@ func (e *evaluation) number(instance any, n *schemaNode, path JSONPointer) {
 					return
 				}
 			}
-			bound, ok := e.numberValue(limit)
+			bound, ok := e.schemaNumber(limit)
 			if !ok {
 				if e.fatal == nil {
 					e.fatal = ErrInvalidSchema
@@ -449,7 +465,7 @@ func (e *evaluation) number(instance any, n *schemaNode, path JSONPointer) {
 			continue
 		}
 		if raw, exists := schema[string(name)]; exists {
-			divisor, ok := e.numberValue(raw)
+			divisor, ok := e.schemaNumber(raw)
 			if !ok || divisor.Sign() <= 0 {
 				if e.fatal == nil {
 					e.fatal = fmt.Errorf("%w: %s", ErrInvalidSchema, name)

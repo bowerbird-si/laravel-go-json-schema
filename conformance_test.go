@@ -307,8 +307,12 @@ func runPHPValidateFixture(t *testing.T, tc phpFixtureCase) {
 				t.Errorf("expected ErrValidationFailed, got %v", runErr)
 			}
 		case "UnresolvableJsonPointerException":
-			if !errors.Is(runErr, jsonschema.ErrCyclicRef) && !errors.Is(runErr, jsonschema.ErrUnresolvableRef) {
-				t.Errorf("expected ErrCyclicRef or ErrUnresolvableRef, got %v", runErr)
+			want := jsonschema.ErrUnresolvableRef
+			if tc.ID == "ref-cycle-direct-throws" {
+				want = jsonschema.ErrCyclicRef
+			}
+			if !errors.Is(runErr, want) {
+				t.Errorf("expected %v, got %v", want, runErr)
 			}
 		}
 		return
@@ -336,6 +340,9 @@ func runPHPValidateFixture(t *testing.T, tc phpFixtureCase) {
 			if got.Pointer != want.Pointer {
 				t.Errorf("error[%d].pointer = %q, want %q", i, got.Pointer, want.Pointer)
 			}
+			if want.Message != "" && hasExactPHPMessage(tc.ID) && got.Message != want.Message {
+				t.Errorf("error[%d].message = %q, want %q", i, got.Message, want.Message)
+			}
 			if string(got.Constraint.Name) != want.Constraint {
 				t.Errorf("error[%d].constraint = %q, want %q", i, got.Constraint.Name, want.Constraint)
 			}
@@ -352,5 +359,18 @@ func runPHPValidateFixture(t *testing.T, tc phpFixtureCase) {
 		if !reflect.DeepEqual(gotMutated, wantMutated) {
 			t.Errorf("mutated_data = %#v, want %#v", gotMutated, wantMutated)
 		}
+	}
+}
+
+func hasExactPHPMessage(caseID string) bool {
+	switch caseID {
+	case "array-tuple-additional-items-invalid",
+		"dependencies-property-array-invalid",
+		"object-property-names-draft6-invalid":
+		// PHP interpolates a null root path, a dependency array, and the
+		// propertyNames subschema, respectively. Go reports the instance location.
+		return false
+	default:
+		return true
 	}
 }

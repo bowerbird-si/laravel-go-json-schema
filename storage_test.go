@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -96,4 +97,38 @@ func TestStorageRetrievalScopesAndSnapshots(t *testing.T) {
 	requireValidation(t, NewValidator(WithStorage(store)), `2`, `{"$ref":"urn:test:schema#a"}`, true)
 	requireValidation(t, NewValidator(), `2`, `{"properties":{"next":{"$ref":"#"}}}`, true)
 	requireValidation(t, NewValidator(), `{"next":{"next":{}}}`, `{"properties":{"next":{"$ref":"#"}}}`, true)
+}
+
+func TestResolvedAnchorIndexBudget(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxSchemaBytes = 1024
+	storage := NewSchemaStorage(WithLimits(limits), WithDefaultDialect(Draft201909))
+	base := "https://example.test/" + strings.Repeat("x", 300)
+	schema := map[string]any{"$defs": map[string]any{"a": map[string]any{"$anchor": "a"}}}
+	if err := storage.AddSchema(base, schema); err != nil {
+		t.Fatal(err)
+	}
+	schema["$defs"].(map[string]any)["b"] = map[string]any{"$anchor": "b"}
+	schema["$defs"].(map[string]any)["c"] = map[string]any{"$anchor": "c"}
+	if err := storage.AddSchema(base, schema); !errors.Is(err, ErrInvalidSchema) || !errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("expected resolved identifier budget error, got %v", err)
+	}
+	if _, err := storage.GetSchema(base + "#a"); err != nil {
+		t.Fatalf("failed registration removed the original anchor: %v", err)
+	}
+}
+
+func TestURITranslationUsesExplicitRetriever(t *testing.T) {
+	const alias = "https://example.test/alias"
+	storage := NewSchemaStorage(WithRetriever(NewPredefinedStringRetriever(map[string]string{
+		alias: "false",
+		"https://json-schema.org/draft-07/schema": "false",
+	})))
+	if schema, err := storage.GetSchema(alias); err != nil || schema != false {
+		t.Fatalf("explicit mapping: %v, %v", schema, err)
+	}
+	builtin, err := storage.GetSchema("https://json-schema.org/draft-07/schema#")
+	if _, ok := builtin.(map[string]any); err != nil || !ok {
+		t.Fatalf("expected the embedded meta-schema: %v, %v", builtin, err)
+	}
 }

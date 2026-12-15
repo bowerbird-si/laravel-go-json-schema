@@ -70,6 +70,9 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 ## Differences from PHP
 
 - **`ref.remote_retrieval`:** Remote `http://`, `https://`, and `file://` `$ref` retrieval is disabled by default (`ErrRemoteRefDisabled`). Official Draft-03 through Draft 2019-09 meta-schemas are embedded offline; register application schemas via `SchemaStorage.AddSchema`, `PredefinedRetriever`, or an explicit custom `Retriever`.
+- **Constraint overrides (`Factory::setConstraintClass`):** Built-in constraints have fixed Go implementations. Use `WithCustomFormat` for string formats and application code for additional assertions.
+- **URI translation (`UriRetriever::setTranslation`):** Embedded meta-schema URIs have fixed mappings. Use registered schema names or configure a `Retriever` to map application URIs explicitly.
+- **Numeric precision:** `multipleOf` and `divisibleBy` use exact decimal arithmetic with `math/big.Rat` instead of PHP's `1e-10` floating-point tolerance.
 - **`cli.validate_json`:** Ships as a Go library and Laravel for Go adapter package rather than a standalone CLI executable.
 - **Immutability and concurrency:** `Validator.Validate` does not mutate the caller's Go value and is safe for concurrent use across goroutines. Coerced or default-populated output is returned via `Result.Value()` (or written in place with `Validator.ValidatePtr`).
 - **Resource bounds and linear-time regex:** `Limits` enforces defaults for recursion depth, `$ref` hops, error count, pattern length, regex cache size, input bytes, and `uniqueItems` comparisons. Pattern matching uses Go's RE2 engine (linear time; lookbehind and named backreferences are not supported).
@@ -89,7 +92,7 @@ See the [guide](docs/index.md).
 The `laraveljsonschema` adapter integrates with `go.laravel.com` v0.3.0. The root `jsonschema` package imports only the Go standard library.
 
 <!-- kit:counts -->
-28 tests · 129 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+41 tests · 129 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
