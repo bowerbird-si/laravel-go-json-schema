@@ -31,7 +31,9 @@ func (e *evaluation) string(value string, n *schemaNode, path *instancePath) {
 		}
 		re, err := e.pattern(pattern, true)
 		if err != nil {
-			e.fatal = schemaInputError(err)
+			if e.fatal == nil {
+				e.fatal = schemaInputError(err)
+			}
 			return
 		}
 		if !e.matchPattern(re, value) && e.fatal == nil {

@@ -137,6 +137,9 @@ func (e *evaluation) isType(value any, name string, policy dialect) bool {
 			return false
 		}
 		for i := 0; i < len(object); i++ {
+			if !e.spend(1) {
+				return false
+			}
 			if _, ok := object[strconv.Itoa(i)]; !ok {
 				return false
 			}

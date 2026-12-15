@@ -156,6 +156,7 @@ func (e *evaluation) reference(raw any, n *schemaNode) *schemaNode {
 		e.fatal = schemaInputError(err)
 		return nil
 	}
+	e.validateResource(target)
 	for resource := target.resource; resource != nil && e.fatal == nil; resource = resource.doc.enclosingResource {
 		e.validateResource(resource)
 	}

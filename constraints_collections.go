@@ -84,7 +84,9 @@ func (e *evaluation) object(value *any, object map[string]any, n *schemaNode, pa
 			}
 			re, err := e.pattern(pattern, true)
 			if err != nil {
-				e.fatal = schemaInputError(err)
+				if e.fatal == nil {
+					e.fatal = schemaInputError(err)
+				}
 				return
 			}
 			if e.matchPattern(re, key) {

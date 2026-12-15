@@ -494,3 +494,34 @@ func TestSchemaAndDocumentErrorOriginsHTTP(t *testing.T) {
 	app.PostJSON("/api/regex-format", map[string]any{"document": `"123456789"`}).
 		AssertStatus(http.StatusUnprocessableEntity)
 }
+
+func TestOrdinaryTypedContainersPreflightedHTTP(t *testing.T) {
+	t.Parallel()
+	app := ruleApp(t, laraveljsonschema.New(func(c *laraveljsonschema.Config) {
+		c.Limits.MaxDocumentBytes = 64
+	}), nil, func(r *routing.Router) {
+		r.Post("/tags", func(req *web.Request) *web.Response {
+			var form struct {
+				Tags []string `json:"tags"`
+			}
+			if err := req.ValidateInto(&form, rule.Field(&form.Tags, laraveljsonschema.Rule(`{"type":"array","items":{"type":"string"}}`))); err != nil {
+				return web.Fail(err)
+			}
+			return web.Text("ok")
+		})
+		r.Post("/labels", func(req *web.Request) *web.Response {
+			var form struct {
+				Labels map[string]string `json:"labels"`
+			}
+			if err := req.ValidateInto(&form, rule.Field(&form.Labels, laraveljsonschema.Rule(`{"type":"object","additionalProperties":{"type":"string"}}`))); err != nil {
+				return web.Fail(err)
+			}
+			return web.Text("ok")
+		})
+	})
+
+	app.PostJSON("/api/tags", map[string]any{"tags": []string{"a", "b"}}).AssertOK()
+	app.PostJSON("/api/tags", map[string]any{"tags": []string{strings.Repeat("x", 80)}}).AssertStatus(http.StatusUnprocessableEntity)
+	app.PostJSON("/api/labels", map[string]any{"labels": map[string]string{"env": "prod"}}).AssertOK()
+	app.PostJSON("/api/labels", map[string]any{"labels": map[string]string{"env": strings.Repeat("y", 80)}}).AssertStatus(http.StatusUnprocessableEntity)
+}

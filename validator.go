@@ -492,15 +492,22 @@ func plainFailure(context ErrorContext, name ConstraintName) ValidationError {
 }
 
 // reserveDiagnostic charges an upper bound for retained fields and their JSON
-// deduplication key. It avoids formatting or copying rejected diagnostics.
+// deduplication key. It avoids formatting or copying rejected diagnostics while
+// still spending evaluation work on every traversed node.
 func (e *evaluation) reserveDiagnostic(path *instancePath, template string, pairs []any) bool {
+	if !e.spend(1) {
+		return false
+	}
 	budget := e.diagnosticBudget - 256 - len(template)*2
-	if !chargeDiagnosticPath(&budget, path) {
+	if !e.chargeDiagnosticPath(&budget, path) {
 		return false
 	}
 	for i := 0; i < len(pairs); i += 2 {
+		if !e.spend(1) {
+			return false
+		}
 		budget -= len(pairs[i].(string)) + 16
-		if !chargeDiagnosticValue(&budget, pairs[i+1]) {
+		if !e.chargeDiagnosticValue(&budget, pairs[i+1]) {
 			return false
 		}
 	}
@@ -516,8 +523,11 @@ func chargeDiagnosticText(budget *int, text string, multiplier int) bool {
 	return true
 }
 
-func chargeDiagnosticPath(budget *int, path *instancePath) bool {
+func (e *evaluation) chargeDiagnosticPath(budget *int, path *instancePath) bool {
 	for ; path != nil; path = path.parent {
+		if !e.spend(1) {
+			return false
+		}
 		*budget -= 32
 		if !chargeDiagnosticText(budget, path.key, 24) {
 			return false
@@ -528,7 +538,10 @@ func chargeDiagnosticPath(budget *int, path *instancePath) bool {
 
 type quotedDiagnostic string
 
-func chargeDiagnosticValue(budget *int, value any) bool {
+func (e *evaluation) chargeDiagnosticValue(budget *int, value any) bool {
+	if !e.spend(1) {
+		return false
+	}
 	*budget -= 32
 	if *budget < 0 {
 		return false
@@ -541,16 +554,16 @@ func chargeDiagnosticValue(budget *int, value any) bool {
 	case json.Number:
 		return chargeDiagnosticText(budget, string(v), 2)
 	case *instancePath:
-		return chargeDiagnosticPath(budget, v)
+		return e.chargeDiagnosticPath(budget, v)
 	case map[string]any:
 		for key, child := range v {
-			if !chargeDiagnosticText(budget, key, 64) || !chargeDiagnosticValue(budget, child) {
+			if !e.spend(1) || !chargeDiagnosticText(budget, key, 64) || !e.chargeDiagnosticValue(budget, child) {
 				return false
 			}
 		}
 	case []any:
 		for _, child := range v {
-			if !chargeDiagnosticValue(budget, child) {
+			if !e.spend(1) || !e.chargeDiagnosticValue(budget, child) {
 				return false
 			}
 		}

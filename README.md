@@ -92,7 +92,7 @@ See the [guide](docs/index.md).
 The `laraveljsonschema` adapter integrates with `go.laravel.com` v0.3.0. The root `jsonschema` package imports only the Go standard library.
 
 <!-- kit:counts -->
-41 tests · 129 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+44 tests · 129 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

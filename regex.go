@@ -2,6 +2,7 @@ package jsonschema
 
 import (
 	"container/list"
+	"errors"
 	"fmt"
 	"regexp"
 	"regexp/syntax"
@@ -58,8 +59,12 @@ func (e *evaluation) pattern(pattern string, schema bool) (*compiledPattern, err
 	if len(cache.entries) >= e.v.limits.MaxRegexCacheEntries {
 		return nil, ErrInputTooLarge
 	}
-	re, err := e.v.patternWithin(pattern, min(compiledPatternBudget-cache.cost, e.work))
+	schemaBudget := compiledPatternBudget - cache.cost
+	re, err := e.v.patternWithin(pattern, min(schemaBudget, e.work))
 	if err != nil {
+		if errors.Is(err, ErrInputTooLarge) && e.work < schemaBudget {
+			e.fatal = ErrInputTooLarge
+		}
 		return nil, err
 	}
 	e.spend(re.cost)

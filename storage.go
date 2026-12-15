@@ -303,6 +303,9 @@ func (d *schemaDocument) scan(raw any, base, path string, policy dialect, resour
 			id, _ = object["$id"].(string)
 		}
 		if id != "" {
+			if len(base)+len(id)+2 > d.identifierBytes {
+				return nil, ErrInputTooLarge
+			}
 			uri, err := (URIResolver{}).Resolve(id, base)
 			if err != nil {
 				return nil, err
@@ -321,6 +324,9 @@ func (d *schemaDocument) scan(raw any, base, path string, policy dialect, resour
 		anchor, ok := raw.(string)
 		if !ok || !anchorName.MatchString(anchor) {
 			return nil, ErrInvalidSchema
+		}
+		if len(n.base)+len(anchor)+2 > d.identifierBytes {
+			return nil, ErrInputTooLarge
 		}
 		uri, err := (URIResolver{}).Resolve("#"+anchor, n.base)
 		if err != nil {
@@ -370,10 +376,12 @@ func (d *schemaDocument) scan(raw any, base, path string, policy dialect, resour
 }
 
 type resolution struct {
-	store          *SchemaStorage
-	steps          int
-	late           map[lateLocation]*schemaNode
-	remainingBytes int
+	store           *SchemaStorage
+	steps           int
+	late            map[lateLocation]*schemaNode
+	remainingBytes  int
+	lateIndexBudget int
+	lateIDBudget    int
 }
 
 type lateLocation struct {
@@ -382,7 +390,14 @@ type lateLocation struct {
 }
 
 func newResolution(store *SchemaStorage) *resolution {
-	return &resolution{store: store, remainingBytes: store.limits.MaxSchemaBytes, late: make(map[lateLocation]*schemaNode)}
+	budget := store.limits.MaxSchemaBytes
+	return &resolution{
+		store:           store,
+		remainingBytes:  budget,
+		lateIndexBudget: budget,
+		lateIDBudget:    budget,
+		late:            make(map[lateLocation]*schemaNode),
+	}
 }
 
 func (r *resolution) hop() error {
@@ -500,9 +515,12 @@ func (r *resolution) resolve(ref, base string, policy dialect) (*schemaNode, err
 			scope = node
 		}
 	}
-	doc := newSchemaDocument(r.store.limits.MaxSchemaBytes)
+	doc := newSchemaDocument(r.lateIndexBudget)
+	doc.identifierBytes = r.lateIDBudget
 	doc.enclosingResource = scope.resource
 	node, err := doc.scan(value, scope.base, path, scope.policy, nil)
+	r.lateIndexBudget = doc.remaining
+	r.lateIDBudget = doc.identifierBytes
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnresolvableRef, schemaInputError(err))
 	}

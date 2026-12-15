@@ -423,3 +423,41 @@ func TestHomeExampleCoercionAndDefaults(t *testing.T) {
 		t.Fatal(value)
 	}
 }
+
+func TestRefIntoIgnoredExtensionMetaValidated(t *testing.T) {
+	v := NewValidator()
+	schema := []byte(`{
+		"$schema": "http://json-schema.org/draft-07/schema#",
+		"x-hidden": {
+			"bad": { "type": "object", "required": "not-an-array" }
+		},
+		"$ref": "#/x-hidden/bad"
+	}`)
+	res, err := v.ValidateJSON([]byte(`{}`), schema, CheckModeStrict|CheckModeValidateSchema)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Valid() || res.ErrorMask()&ErrorSchemaValidation == 0 {
+		t.Fatalf("expected schema validation failure for ref into extension keyword, got valid=%v errors=%+v", res.Valid(), res.Errors())
+	}
+}
+
+func TestPatternPropertiesWorkExhaustionStaysDocumentError(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxDocumentBytes = 64
+	limits.MaxSchemaBytes = 4096
+	v := NewValidator(WithLimits(limits))
+	schema := map[string]any{
+		"patternProperties": map[string]any{
+			"^a": map[string]any{"type": "integer"},
+		},
+	}
+	doc := make(map[string]any, 40)
+	for i := range 40 {
+		doc[fmt.Sprintf("a%02d", i)] = 1
+	}
+	_, err := v.Validate(doc, schema)
+	if err != nil && errors.Is(err, ErrInvalidSchema) {
+		t.Fatalf("document-driven work exhaustion must not be classified as ErrInvalidSchema: %v", err)
+	}
+}

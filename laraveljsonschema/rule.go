@@ -3,6 +3,7 @@ package laraveljsonschema
 import (
 	"bytes"
 	"context"
+	"encoding"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -239,6 +241,9 @@ func copyDocument(value any, depth int, remaining *int) (any, error) {
 	case json.Number:
 		return copyDocumentNumber(raw, remaining)
 	default:
+		if copied, handled, err := copyOrdinaryContainer(value, depth, remaining); handled {
+			return copied, err
+		}
 		// Encode custom Go types with JSON tags and marshalers, stopping the
 		// stream if the encoded value cannot fit the remaining budget.
 		dst := limitedBuffer{remaining: *remaining}
@@ -247,6 +252,113 @@ func copyDocument(value any, depth int, remaining *int) (any, error) {
 		}
 		*remaining = dst.remaining
 		return jsonschema.DecodeJSONWithLimits(dst.buf.Bytes(), dst.buf.Len(), depth)
+	}
+}
+
+var (
+	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+func hasCustomMarshaler(t reflect.Type) bool {
+	return t.Implements(jsonMarshalerType) || t.Implements(textMarshalerType) ||
+		reflect.PointerTo(t).Implements(jsonMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType)
+}
+
+// copyOrdinaryContainer preflights ordinary typed Go slices, arrays, maps with
+// string keys, and basic scalars without allocating through MarshalWrite.
+func copyOrdinaryContainer(value any, depth int, remaining *int) (any, bool, error) {
+	rv := reflect.ValueOf(value)
+	if !rv.IsValid() {
+		return nil, true, nil
+	}
+	rt := rv.Type()
+	if hasCustomMarshaler(rt) {
+		return nil, false, nil
+	}
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return nil, true, nil
+		}
+		copied, err := copyDocument(rv.Elem().Interface(), depth, remaining)
+		return copied, true, err
+	case reflect.Bool:
+		return rv.Bool(), true, nil
+	case reflect.String:
+		s := rv.String()
+		if !chargeDocument(remaining, len(s)) {
+			return nil, true, jsonschema.ErrInputTooLarge
+		}
+		return s, true, nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int(), true, nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		copied, err := copyDocumentNumber(json.Number(strconv.FormatUint(rv.Uint(), 10)), remaining)
+		return copied, true, err
+	case reflect.Float32, reflect.Float64:
+		bits := 64
+		if rv.Kind() == reflect.Float32 {
+			bits = 32
+		}
+		f := rv.Float()
+		if math.IsInf(f, 0) || math.IsNaN(f) {
+			return nil, true, jsonschema.ErrInvalidJSON
+		}
+		format := byte('f')
+		if absolute := math.Abs(f); absolute != 0 && (absolute < 1e-6 || absolute >= 1e21) {
+			format = 'e'
+		}
+		copied, err := copyDocumentNumber(json.Number(strconv.FormatFloat(f, format, -1, bits)), remaining)
+		return copied, true, err
+	case reflect.Slice, reflect.Array:
+		// Preserve Go JSON base64 semantics for []byte when nested in a container.
+		if rv.Kind() == reflect.Slice && rt.Elem().Kind() == reflect.Uint8 {
+			return nil, false, nil
+		}
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			return nil, true, nil
+		}
+		n := rv.Len()
+		if n > *remaining {
+			return nil, true, jsonschema.ErrInputTooLarge
+		}
+		out := make([]any, n)
+		for i := range n {
+			copied, err := copyDocument(rv.Index(i).Interface(), depth-1, remaining)
+			if err != nil {
+				return nil, true, err
+			}
+			out[i] = copied
+		}
+		return out, true, nil
+	case reflect.Map:
+		if rt.Key().Kind() != reflect.String {
+			return nil, false, nil
+		}
+		if rv.IsNil() {
+			return nil, true, nil
+		}
+		n := rv.Len()
+		if n > *remaining {
+			return nil, true, jsonschema.ErrInputTooLarge
+		}
+		out := make(map[string]any, n)
+		iter := rv.MapRange()
+		for iter.Next() {
+			k := iter.Key().String()
+			if !chargeDocument(remaining, len(k)) {
+				return nil, true, jsonschema.ErrInputTooLarge
+			}
+			copied, err := copyDocument(iter.Value().Interface(), depth-1, remaining)
+			if err != nil {
+				return nil, true, err
+			}
+			out[k] = copied
+		}
+		return out, true, nil
+	default:
+		return nil, false, nil
 	}
 }
 
