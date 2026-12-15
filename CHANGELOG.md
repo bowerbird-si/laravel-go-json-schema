@@ -6,6 +6,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Changed
+
+- Declared the combined `MIT AND Unicode-3.0` licence in `kit.toml` and `README.md`, and shipped `LICENSES/Unicode-3.0.txt` alongside `NOTICE` for the embedded Unicode 17.0.0 IDNA mapping tables.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

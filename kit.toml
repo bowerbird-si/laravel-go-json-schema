@@ -14,6 +14,8 @@ description = "Go port of justinrainbow/json-schema: JSON Schema validator with 
 status = "alpha"                # pre-release until the first release, then alpha | beta | stable
 laravel = true
 maintenance = "active"          # active | maintenance | unmaintained
+# MIT code; derived Unicode 17.0.0 IDNA mapping tables in idna-data.txt under Unicode-3.0 (see NOTICE).
+license = "MIT AND Unicode-3.0"
 security_sensitive = true
 trust_line = false              # the maintainers' decision; shows the trust line in the README
 used_in_bowerbird = false       # true only when Bowerbird runs it

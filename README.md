@@ -1,7 +1,7 @@
 # laravel-go-json-schema
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-json-schema/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-json-schema/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-json-schema) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-json-schema/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20129%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-json-schema/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-json-schema/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-json-schema) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-json-schema/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20129%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT AND Unicode-3.0](https://img.shields.io/badge/licence-MIT%20AND%20Unicode--3.0-blue?style=flat)](#status-and-licence)
 <!-- /kit:badges -->
 
 Go port of [`justinrainbow/json-schema`](https://github.com/jsonrainbow/json-schema): JSON Schema validator with drafts 3, 4, 6, 7 and 2019-09, `$ref` resolution, format assertions, type coercion, and structured error pointers.
@@ -110,14 +110,14 @@ sure, open an issue first.
 
 ## Credits
 
-Based on [`justinrainbow/json-schema`](https://github.com/jsonrainbow/json-schema) (MIT). Also tested against the official [`json-schema-org/JSON-Schema-Test-Suite`](https://github.com/json-schema-org/JSON-Schema-Test-Suite) (MIT) and uses derived IDNA tables from Unicode 17.0.0. All third-party notices are in [NOTICE](NOTICE).
+Based on [`justinrainbow/json-schema`](https://github.com/jsonrainbow/json-schema) (MIT). Also tested against the official [`json-schema-org/JSON-Schema-Test-Suite`](https://github.com/json-schema-org/JSON-Schema-Test-Suite) (MIT) and uses derived IDNA tables from Unicode 17.0.0 (Unicode-3.0). All third-party notices and data licences are in [NOTICE](NOTICE) and [LICENSES/](LICENSES/).
 
 ## Status and licence
 
 Maintenance status: active.
 
 <!-- kit:licence -->
-Licence: [MIT](LICENSE).
+Licence: `MIT AND Unicode-3.0`. The [MIT licence](LICENSE) covers the code. See [NOTICE](NOTICE) and [LICENSES/](LICENSES/) for bundled data.
 <!-- /kit:licence -->
 
 Community package, not affiliated with Laravel.

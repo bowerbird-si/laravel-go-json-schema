@@ -60,6 +60,7 @@ THE SOFTWARE.
 --------------------------------------------------------------------------------
 Unicode Character Database and IDNA Mapping Table, Unicode 17.0.0
 https://www.unicode.org/Public/17.0.0/
+Licence: Unicode-3.0 (see LICENSES/Unicode-3.0.txt).
 The derived tables in idna-data.txt use the Unicode License below.
 
 UNICODE LICENSE V3
