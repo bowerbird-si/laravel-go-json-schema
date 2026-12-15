@@ -1,0 +1,2 @@
+go test fuzz v1
+string("urn:example:schema#/%E2%98%83")

@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"properties\":{\"port\":{\"type\":\"integer\",\"default\":42}}}")
+[]byte("{}")
+uint32(8)

@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"$schema\":\"https://json-schema.org/draft/2019-09/schema\",\"allOf\":[{\"properties\":{\"a\":true}}],\"unevaluatedProperties\":false}")
+[]byte("{\"a\":1}")
+uint32(256)
