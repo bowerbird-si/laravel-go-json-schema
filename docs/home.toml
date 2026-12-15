@@ -1,0 +1,87 @@
+tagline = "Go port of justinrainbow/json-schema: JSON Schema validator for drafts 3, 4, 6, 7 and 2019-09."
+lead = "Validates JSON documents and Go values against Draft-03, Draft-04, Draft-06, Draft-07, and Draft 2019-09 schemas with offline meta-schemas, $ref and anchor resolution, format assertions, type coercion, default application, and structured RFC 6901 error pointers. Ships a stdlib-only core plus a Laravel for Go adapter, verified against 129 PHP parity fixtures and 7,618 official test suite cases."
+install = "go get github.com/bowerbird-si/laravel-go-json-schema"
+
+[[feature]]
+title = "Five JSON Schema drafts"
+text = "Supports Draft-03, Draft-04, Draft-06, Draft-07, and Draft 2019-09 keywords, boolean schemas, and offline embedded meta-schemas for schema validation."
+
+[[feature]]
+title = "Coercion, defaults, and check modes"
+text = "Ports every CheckMode flag from justinrainbow/json-schema, including type coercion, early coercion, deep-copied default insertion, strict dialect dispatch, and fail-fast exceptions."
+
+[[feature]]
+title = "Safe $ref and anchor resolution"
+text = "Resolves internal JSON Pointers, id/$id base URIs, and plain-name/$anchor references with remote retrieval off by default and cycle detection on every hop."
+
+[[feature]]
+title = "Bounded untrusted input handling"
+text = "Enforces configurable limits on recursion depth, $ref hops, pattern length, regex cache size, error count, input bytes, and exact big.Rat numeric comparisons."
+
+[[feature]]
+title = "Stdlib-only core package"
+text = "Import github.com/bowerbird-si/laravel-go-json-schema directly in any Go service or worker with zero third-party dependencies."
+
+[[feature]]
+title = "Laravel for Go validation rules"
+text = "Register laraveljsonschema.New() and attach Rule(schema) or RuleRef(uri) to forms and API routes with clean HTTP 422 document errors and generic HTTP 500 schema errors."
+
+[[example]]
+title = "Validate JSON with structured pointers"
+text = "Validate a raw JSON payload in strict Draft-07 mode and inspect RFC 6901 error pointers."
+lang = "go"
+code = '''
+validator := jsonschema.NewValidator()
+schema := []byte(`{
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"type": "object",
+	"required": ["name", "age"],
+	"properties": {
+		"name": { "type": "string", "minLength": 1 },
+		"age": { "type": "integer", "minimum": 0 }
+	}
+}`)
+document := []byte(`{"name": "Ada", "age": -1}`)
+
+result, err := validator.ValidateJSON(document, schema, jsonschema.CheckModeStrict)
+if err != nil {
+	return err
+}
+for _, v := range result.Errors() {
+	fmt.Printf("%s (%s): %s\n", v.Pointer, v.Constraint.Name, v.Message)
+}
+'''
+
+[[example]]
+title = "Coerce types and apply defaults"
+text = "Convert string parameters to schema types and fill missing defaults without mutating shared schemas."
+lang = "go"
+code = '''
+validator := jsonschema.NewValidator()
+document := []byte(`{"quantity":"2"}`)
+schema := []byte(`{"properties":{"quantity":{"type":"integer","minimum":1}}}`)
+
+result, err := validator.ValidateJSON(document, schema, jsonschema.CheckModeCoerceTypes)
+if err != nil {
+	return err
+}
+fmt.Println(result.Valid(), result.Value().(map[string]any)["quantity"])
+'''
+
+[[example]]
+title = "Validate a Laravel for Go API route"
+text = "Register laraveljsonschema.New() and attach laraveljsonschema.Rule to a form field."
+lang = "go"
+code = '''
+router.Post("/profiles", func(r *web.Request) *web.Response {
+	var form struct {
+		Profile map[string]any `json:"profile"`
+	}
+	if err := r.ValidateInto(&form,
+		rule.Field(&form.Profile, rule.Required, laraveljsonschema.Rule(schema)),
+	); err != nil {
+		return web.Fail(err)
+	}
+	return web.Text("Accepted profile")
+})
+'''

@@ -4,18 +4,17 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-json-schema/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-json-schema/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-json-schema/blob/main/docs/index.md) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20129%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
-Go port of [`justinrainbow/json-schema`](https://github.com/jsonrainbow/json-schema): JSON Schema validator with drafts 3, 4, 6, 7 and 2019-09, ref resolution, format checks and type coercion. Community package, not affiliated with Laravel.
+Go port of [`justinrainbow/json-schema`](https://github.com/jsonrainbow/json-schema): JSON Schema validator with drafts 3, 4, 6, 7 and 2019-09, `$ref` resolution, format assertions, type coercion, and structured error pointers.
 
-It aims to produce the same output as the PHP package on Laravel for Go, and is tested against fixtures
-that PHP itself generates.
-
-**Status:** in development, not released yet.
+It ships as a standard-library-only core package (`jsonschema`) plus a Laravel for Go adapter (`laraveljsonschema`), verified against 129 PHP-generated parity fixtures and 7,618 cases from the official JSON Schema Test Suite.
 
 ## Quick start
 
 ```sh
 go get github.com/bowerbird-si/laravel-go-json-schema
 ```
+
+Validate JSON directly with the framework-free core package:
 
 ```go
 package jsonschema_test
@@ -26,14 +25,35 @@ import (
 	"github.com/bowerbird-si/laravel-go-json-schema"
 )
 
-// The quick start: the README shows this example, and CI runs it.
 func Example() {
-	fmt.Println(jsonschema.Version != "")
-	// Output: true
+	validator := jsonschema.NewValidator()
+	schema := []byte(`{
+		"$schema": "http://json-schema.org/draft-07/schema#",
+		"type": "object",
+		"required": ["name", "age"],
+		"properties": {
+			"name": { "type": "string", "minLength": 1 },
+			"age": { "type": "integer", "minimum": 0 }
+		}
+	}`)
+	document := []byte(`{"name": "Ada", "age": -1}`)
+
+	result, err := validator.ValidateJSON(document, schema, jsonschema.CheckModeStrict)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(result.Valid())
+	for _, violation := range result.Errors() {
+		fmt.Printf("%s (%s): %s\n", violation.Pointer, violation.Constraint.Name, violation.Message)
+	}
+	// Output:
+	// false
+	// /age (minimum): Must have a minimum value greater than or equal to 0
 }
 ```
 
-The same code is in [`example_test.go`](example_test.go); CI compiles it, and runs it when it has an `// Output:` line.
+The same code lives in [`example_test.go`](example_test.go) and runs in CI. For Laravel for Go route validation, register `laraveljsonschema.New()` and attach `laraveljsonschema.Rule(schema)` or `laraveljsonschema.RuleRef(uri)` — see [`laraveljsonschema/example_test.go`](laraveljsonschema/example_test.go) (compiled in CI; mount inside a `laravel.New` application).
 
 ## PHP parity
 
@@ -49,11 +69,14 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
+- **`ref.remote_retrieval`:** Remote `http://`, `https://`, and `file://` `$ref` retrieval is disabled by default (`ErrRemoteRefDisabled`). Official Draft-03 through Draft 2019-09 meta-schemas are embedded offline; register application schemas via `SchemaStorage.AddSchema`, `PredefinedRetriever`, or an explicit custom `Retriever`.
+- **`cli.validate_json`:** Ships as a Go library and Laravel for Go adapter package rather than a standalone CLI executable.
+- **Immutability and concurrency:** `Validator.Validate` does not mutate the caller's Go value and is safe for concurrent use across goroutines. Coerced or default-populated output is returned via `Result.Value()` (or written in place with `Validator.ValidatePtr`).
+- **Resource bounds and linear-time regex:** `Limits` enforces defaults for recursion depth, `$ref` hops, error count, pattern length, regex cache size, input bytes, and `uniqueItems` comparisons. Pattern matching uses Go's RE2 engine (linear time; lookbehind and named backreferences are not supported).
 
 ## Installation and configuration
 
-See the [guide](https://github.com/bowerbird-si/laravel-go-json-schema/blob/main/docs/index.md).
+See the [guide](docs/index.md).
 
 ## Compatibility
 
@@ -63,10 +86,10 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-json-schema/blob/main
 | `github.com/bowerbird-si/laravel-go-json-schema` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
 <!-- /kit:compatibility -->
 
-The `laraveljsonschema` adapter uses Laravel for Go. The root `jsonschema` package uses only the Go standard library.
+The `laraveljsonschema` adapter integrates with `go.laravel.com` v0.3.0. The root `jsonschema` package imports only the Go standard library.
 
 <!-- kit:counts -->
-25 tests · 129 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+28 tests · 129 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
@@ -84,7 +107,7 @@ sure, open an issue first.
 
 ## Credits
 
-Based on [justinrainbow/json-schema](https://github.com/jsonrainbow/json-schema). Its licence notice is in [NOTICE](NOTICE).
+Based on [`justinrainbow/json-schema`](https://github.com/jsonrainbow/json-schema) (MIT). Also tested against the official [`json-schema-org/JSON-Schema-Test-Suite`](https://github.com/json-schema-org/JSON-Schema-Test-Suite) (MIT) and uses derived IDNA tables from Unicode 17.0.0. All third-party notices are in [NOTICE](NOTICE).
 
 ## Status and licence
 
