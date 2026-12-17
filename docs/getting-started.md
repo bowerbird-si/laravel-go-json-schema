@@ -5,7 +5,7 @@ Install `laravel-go-json-schema`, validate a JSON payload with the standard-libr
 ## Prerequisites
 
 - Go 1.27 or newer.
-- Optional: `go.laravel.com` v0.3.0 if you use the `laraveljsonschema` adapter. The root `jsonschema` package has no external dependencies.
+- Optional: `go.laravel.com` v0.4.0 if you use the `laraveljsonschema` adapter. The root `jsonschema` package has no external dependencies.
 
 ## Install
 
